@@ -20,25 +20,27 @@
 
 namespace npu {
 
-// ---- Model: config #16 of the architecture sweep, W4A4KV4 ----------------
-// 5.85M parameters: 256 hidden, 6 layers, MLP 1024, 4k vocabulary, context
-// 256, GPT-Neo attention alternating global (even layers) and local over a
-// 32-token window (odd layers). Every tensor in flash is signed int4 packed
+// ---- Model: config #92 of the architecture sweep, W4A4KV4 ----------------
+// 7.48M parameters, the smallest storage in the sweep: 512 hidden, 1 layer,
+// MLP 2048, 8k vocabulary, context 256. GPT-Neo attention alternates global
+// (even layers) and local over a 32-token window (odd layers); with one layer
+// it is global only. Config #16 builds with -DE2E_HIDDEN=256 -DE2E_LAYERS=6
+// -DE2E_VOCAB=4096. Every tensor in flash is signed int4 packed
 // two per byte (weights, embeddings, LayerNorm parameters, KV cache); biases
 // stay int32. Zvt multiplies int8 only, so int4 is unpacked on the vector
 // unit right before the matrix engine. Activations hold int4 values ([-8, 7])
 // one per byte in the DTCM; they never leave the chip.
 #ifndef E2E_HIDDEN
-#define E2E_HIDDEN 256
+#define E2E_HIDDEN 512
 #endif
 #ifndef E2E_LAYERS
-#define E2E_LAYERS 6
+#define E2E_LAYERS 1
 #endif
 #ifndef E2E_MAX_CONTEXT
 #define E2E_MAX_CONTEXT 256 // KV cache reserved per layer (positions)
 #endif
 #ifndef E2E_VOCAB
-#define E2E_VOCAB 4096
+#define E2E_VOCAB 8192
 #endif
 #ifndef E2E_LOCAL_WINDOW
 #define E2E_LOCAL_WINDOW 32
@@ -46,7 +48,7 @@ namespace npu {
 
 constexpr uint32_t kHidden = E2E_HIDDEN;           // features per token
 constexpr uint32_t kNumHeads = 16;                 // head count: an assumption
-constexpr uint32_t kHeadDim = kHidden / kNumHeads; // 16
+constexpr uint32_t kHeadDim = kHidden / kNumHeads; // 32
 constexpr uint32_t kKvBlock = 16 * kHeadDim; // unpacked bytes: 16 positions
 constexpr uint32_t kKvPacked = kKvBlock / 2; // int4 bytes of one KV block
 constexpr uint32_t kMlpDim = 4 * kHidden;    // MLP inner features
