@@ -5,6 +5,8 @@
 #   <kernel>.elf   one kernel on one block of tokens (standalone.cc)
 # Extra arguments go to the compiler, e.g. -DE2E_TOKENS=1 -DE2E_START_POS=58
 # (see coral/README.md). Give each variant its own E2E_OUT.
+# E2E_SRC picks the kernel directory (default coral/kernels; the int4 kernels
+# for the small model are coral/small_kernels).
 # Fails if code does not fit the ITCM or the DTCM leaves under 1 KB of stack.
 #
 # Uses Coral's GCC from $CORAL_TOOLCHAIN/bin or PATH; otherwise reruns itself
@@ -21,12 +23,12 @@ if ! command -v "$cxx" >/dev/null; then
         -v "${CORAL_VOLUME:-coral-toolchain}":/opt/coral:ro \
         -v "$engine":/engine -w /engine \
         -e CORAL_TOOLCHAIN=/opt/coral/toolchain_coralnpu_v2 \
-        -e E2E_OUT="${E2E_OUT:-}" \
+        -e E2E_OUT="${E2E_OUT:-}" -e E2E_SRC="${E2E_SRC:-}" \
         ubuntu:24.04 bash coral/tools/build.sh "$@"
 fi
 size="${CORAL_TOOLCHAIN:+$CORAL_TOOLCHAIN/bin/}riscv64-unknown-elf-size"
 
-src=coral/kernels
+src="${E2E_SRC:-coral/kernels}"
 bin="${E2E_OUT:-build/e2e}"
 obj="$bin/obj"
 mkdir -p "$obj" "$bin"
