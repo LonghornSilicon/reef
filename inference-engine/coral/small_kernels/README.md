@@ -14,7 +14,7 @@ layout and the arithmetic changed.
 | Vocabulary, context | 50,257, 2048 | 8,192, 256 |
 | Attention | global / local 256, alternating | global / local 32, alternating (one layer: global) |
 | Weights, embeddings, LayerNorm params | int8 (weights uint8, zero point 128) | int4, signed, packed 2 per byte |
-| KV cache | int8 | int4, packed |
+| KV cache | int8, in flash | int4, packed, in PSRAM at 0x24000000 (the SoC plan) |
 | Activations | int8 | int4 values, one per byte in the DTCM |
 | Model in flash | about 74.5 MB | 5.89 MB |
 | KV cache per position | 8 KB | 512 B (128 KB for all 256 positions) |
@@ -64,54 +64,69 @@ The knobs are those in `coral/README.md`. `E2E_START_POS + E2E_TOKENS` must
 stay within the 256-position context. With the toolchain in the `coral-gcc`
 volume, add `CORAL_VOLUME=coral-gcc`.
 
-Run with reef-perf from `yuvesh-kernel-integration` (b9dc6b6), using the
-command in `coral/README.md`: XSPI at 2 B/cycle, latency 1, with the weights
-and the KV cache on the same link.
+Run with reef-perf from `yuvesh-kernel-integration` (b9dc6b6), with the
+weights on XSPI flash at 2 B/cycle and the KV cache on its own PSRAM link at
+1 B/cycle. This is the "fast" config of `coral/ops/tools/run.sh`:
+
+```
+reef_perf --elf build/small/dec200/e2e.elf \
+  -c configs/machines/m3.yaml -c configs/machines/m3_vme.yaml \
+  -c configs/matrix/coral_vme.yaml \
+  -c configs/memory/xspi_dtr.yaml -c configs/memory/psram_kv.yaml \
+  -p top.memory.params.ext_ram_bytes_per_cycle 1 \
+  -p top.memory.params.host_boot true --ext-mem-mb 160
+```
+
+`xspi_dtr.yaml` sets 2 B/cycle and a 68-cycle latency; `psram_kv.yaml` sets
+the PSRAM at 0x24000000 with 30/16-cycle read/write latency and 100-byte
+bursts.
 
 ## Results: one decode step at position 200
 
 `e2e.elf` built with `-DE2E_START_POS=200 -DE2E_NEW_TOKENS=1`: the whole
 model, one token, 200 positions already in the KV cache.
 
-**4,807,598 cycles in the ROI: 96 ms at 50 MHz, about 10.4 tokens/s.**
+**4,818,151 cycles in the ROI: 96 ms at 50 MHz, about 10.4 tokens/s.**
 
 | Kernel | Cycles | Share |
 |---|---:|---:|
-| embed | 2,436 | 0.1% |
+| embed | 2,570 | 0.1% |
 | ln1 + ln2 | 75,421 | 1.6% |
-| qkv | 480,721 | 10.0% |
-| attention (global, 201 keys) | 375,221 | 7.8% |
-| attn_out | 172,820 | 3.6% |
-| fc1 + GeLU | 678,870 | 14.1% |
-| fc2 + residual | 607,651 | 12.6% |
+| qkv | 480,922 | 10.0% |
+| attention (global, 201 keys) | 385,171 | 8.0% |
+| attn_out | 172,887 | 3.6% |
+| fc1 + GeLU | 678,937 | 14.1% |
+| fc2 + residual | 607,718 | 12.6% |
 | ln_f | 37,542 | 0.8% |
-| lm_head + argmax (512 x 8192) | 2,376,916 | 49.4% |
+| lm_head + argmax (512 x 8192) | 2,376,983 | 49.3% |
 
 **lm_head is half the step.** With one layer, the 8k-vocabulary output
 matrix (2.1 MB packed) is bigger than the layer itself (1.6 MB).
 
-**Decode is compute-bound, not flash-bound.** One token reads about 3.8 MB
-from flash (3.72 MB of weights plus 0.1 MB of KV), so about 1.9M cycles at
-2 B/cycle. The run takes 4.8M, and the flash link is busy 39% of the time.
-The LSU is busy 52% and the matrix array 2.4%: the core spends its time
-loading operands and unpacking int4.
+**Decode is compute-bound, not memory-bound.** One token reads 3.72 MB of
+weights from flash, about 1.9M cycles at 2 B/cycle, and about 100 KB of KV
+from PSRAM, about 0.1M cycles at 1 B/cycle. The run takes 4.8M: the flash
+link is busy 43% of the time and the PSRAM link 3%. The LSU is busy 52% and
+the matrix array 2.4%: the core spends its time loading operands and
+unpacking int4.
 
 ### Against the 28M int8 kernels
 
 The layer shape (512 hidden, MLP 2048) is the same as TinyStories-28M, so the
 per-layer kernels compare int4 against int8 directly. The 28M numbers are
-from `coral/ops/results/llm.md` ("fast": flash 2 B/cycle, KV on PSRAM at
-1 B/cycle). The linears and `lm_head` do not depend on position; attention
-does not compare (context 1024 there, and a different KV link).
+from `coral/ops/results/llm.md`, measured with the same "fast" memory config.
+The linears and `lm_head` do not depend on position; attention does not
+compare, because the 28M step was measured at context 1024.
 
 | Kernel | 28M int8 | #92 int4 | Speedup |
 |---|---:|---:|---:|
-| qkv | 513,039 | 480,721 | 1.07x |
-| attn_out | 184,036 | 172,820 | 1.06x |
-| fc1 | 707,444 | 678,870 | 1.04x |
-| fc2 | 644,736 | 607,651 | 1.06x |
+| qkv | 513,039 | 480,922 | 1.07x |
+| attn_out | 184,036 | 172,887 | 1.06x |
+| fc1 | 707,444 | 678,937 | 1.04x |
+| fc2 | 644,736 | 607,718 | 1.06x |
 | layernorm | 36,560 | 37,823 | 0.97x |
-| lm_head (512 x 50,304 vs 512 x 8,192) | 14,882,417 | 2,376,916 | 6.3x |
+| lm_head (512 x 50,304 vs 512 x 8,192) | 14,882,417 | 2,376,983 | 6.3x |
+| Whole decode step | 39,553,712 | 4,818,151 | 8.2x |
 
 **At 2 B/cycle, int4 weights make the linears only 4-7% faster.** The int8
 linears were already compute-bound at this flash speed, so halving the bytes
@@ -124,9 +139,9 @@ speedup on the whole model comes from the shape: 1 layer instead of 8 and an
 ### Config #16 for reference
 
 Config #16 (5.85M: 256 hidden, 6 layers, 4k vocabulary), built from the same
-sources with the defines above, takes 4,913,111 cycles for the same decode
-step (98 ms). Its linears are 4x smaller but there are 6 layers, and its
-`lm_head` is 604,083 cycles.
+sources with the defines above, took 4,913,111 cycles for the same decode
+step (98 ms). That run predates the move of the KV cache to PSRAM: it had the
+weights and the KV cache on one flash link at 2 B/cycle with latency 1.
 
 ## Limits
 

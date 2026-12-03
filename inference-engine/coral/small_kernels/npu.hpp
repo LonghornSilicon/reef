@@ -1,16 +1,17 @@
 #pragma once
 
 // Hardware interface for the small int4 firmware: model shape, the XSPI flash
-// map, the DMA initiator and the Zvt matrix engine. Copied from
-// coral/kernels/npu.hpp; only the model and flash map differ.
+// map, the PSRAM KV cache, the DMA initiator and the Zvt matrix engine.
+// Copied from coral/kernels/npu.hpp; the model, the memory map and the int4
+// helpers differ.
 //
 // Data path (RTL team, 2026-11):
-//   XSPI  16 bit/cycle, ~6 ns  off-chip flash: weights (and, for now, KV cache)
-//   QSPI   4 bit/cycle, ~40 ns PSRAM: KV cache (later; everything is XSPI now)
+//   XSPI  16 bit/cycle, ~6 ns  off-chip flash: weights
+//   QSPI   4 bit/cycle, ~40 ns PSRAM: KV cache
 //   SPI    1 bit/cycle         host link: boots the ITCM, starts the core
 // The DMA moves data between the external memories and the 32 KB DTCM
-// (reef-perf memory/Dma.h). reef-perf models one external link, so the KV
-// cache and the weights share it.
+// (reef-perf memory/Dma.h). The flash and the PSRAM are separate links
+// in reef-perf when psram_kv.yaml is loaded.
 
 #include <riscv_vector.h>
 
@@ -102,13 +103,20 @@ constexpr uint32_t kLayersBase =
     align64(kPosEmbed + kMaxPositions * kRowBytes);
 constexpr uint32_t kFinalNorm = kLayersBase + kNumLayers * kLayerBytes;
 constexpr uint32_t kLmHead = align64(kFinalNorm + kHidden); // [H x VP]
+constexpr uint32_t kFlashEnd = kLmHead + linear_bytes(kHidden, kVocabPadded);
+static_assert(kFlashEnd <= 0x24000000, "weights past the 64 MB flash");
+
+// ---- PSRAM: the KV cache -------------------------------------------------
+// The SoC plan puts the KV cache in a PSRAM on its own link at 0x24000000,
+// 8 MB (reef-perf configs/memory/psram_kv.yaml).
 // KV cache [layer][head][block][packed block].
+constexpr uint32_t kPsramBase = 0x24000000;
 constexpr uint32_t kCacheBytes =
     kNumLayers * kNumHeads * kKvBlocks * kKvPacked;
-constexpr uint32_t kKeyCache =
-    align64(kLmHead + linear_bytes(kHidden, kVocabPadded));
+constexpr uint32_t kKeyCache = kPsramBase;
 constexpr uint32_t kValueCache = kKeyCache + kCacheBytes;
-constexpr uint32_t kFlashEnd = kValueCache + kCacheBytes;
+static_assert(kValueCache + kCacheBytes <= kPsramBase + (8U << 20),
+              "KV cache past the 8 MB PSRAM");
 
 // ---- DMA (reef-perf memory/Dma.h; register block is an assumption) -------
 E2E_INLINE uint32_t addr(const void* ptr) {
