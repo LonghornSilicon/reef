@@ -1,0 +1,82 @@
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/matrix/coral_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/memory/xspi_str.yaml"
+  [in] Configuration: Parameter "top.matrix.params.mtx_pe_rows" <- value: "8"
+  [in] Configuration: Parameter "top.matrix.params.mtx_pe_cols" <- value: "4"
+  [in] Configuration: Parameter "top.memory.params.ext_mem_bytes_per_cycle" <- value: "2"
+  [in] Configuration: Parameter "top.core.rob.params.rob_entries" <- value: "64"
+
+Setting up Simulation Content...
+Resources:
+  dispatch, fetch, lsu, matrix, memory, rob, scalar_exec, vector
+Building tree...
+Configuring tree...
+Finalizing tree...
+Preparing to run...
+Meta-Parameters:
+  architecture: NONE
+  is_final_config: false
+Non-default model parameters: 26
+Running...
+Running Complete
+  Simulation Performance      : wall(4.4100), system(0.0200), user(4.3600)
+  Scheduler Tick Rate  (KTPS): 313.271  (1k ticks per second)
+  Scheduler Event Rate (KEPS): 993.037 KEPS (1k events per second)
+  Scheduler Events Fired: 4329641
+Run Successful!
+Saving reports...
+
+==================== reef_perf summary ====================
+  program             : elfs/vv_M32.elf
+  instructions retired: 729721
+  cycles              : 1365860
+  IPC                 : 0.534
+  taken branches/jumps: 18480
+  ROI cycles (mcycle) : 1365837
+
+  Dispatch: cycles with no dispatch, by cause
+    (dispatched)              352314   25.8%
+    ibuf_empty                 23861    1.7%
+    raw_hazard                932096   68.2%
+    waw_hazard                  1066    0.1%
+    rob_full                       0    0.0%
+    lsu_queue_full             56508    4.1%
+    vector_queue_full              0    0.0%
+    matrix_queue_full              0    0.0%
+
+  Top-down: dispatch slots (4 per cycle; docs/topdown.md)
+    retiring                  729721   13.4%
+    frontend_bound            196528    3.6%
+      branch_resteer           54364    1.0%
+      fetch_bandwidth         142164    2.6%
+    backend_bound            4537131   83.0%
+      core                    661275   12.1%
+      memory                 3875856   70.9%
+      vector                       0    0.0%
+      matrix                       0    0.0%
+
+  Pools: utilization (busy cycles / (resources * cycles))
+    core.alu         x4  ops     434482  util   8.0%
+    core.mul         x1  ops          0  util   0.0%
+    core.div         x1  ops          0  util   0.0%
+    core.fpu         x1  ops          0  util   0.0%
+    core.fdiv        x1  ops          0  util   0.0%
+    core.lsu         x1  ops     164160  util  52.9%
+    vector.alu       x2  ops     262168  util   9.6%
+    vector.mul       x2  ops    1048576  util  38.4%
+    vector.div       x1  ops          0  util   0.0%
+    vector.fdiv      x1  ops          0  util   0.0%
+    vector.fma       x2  ops          0  util   0.0%
+    vector.permute_reduce x1  ops          0  util   0.0%
+    vector.fp_reduce x1  ops          0  util   0.0%
+    matrix.matrix_cmd x1  ops          0  util   0.0%
+    matrix.matrix_array x1  ops          0  util   0.0%
+    matrix.matrix_ctrl x1  ops          0  util   0.0%
+    memory.itcm      x1  ops          0  util   0.0%
+    memory.itcm_fetch x1  ops     252551  util  18.5%
+    memory.dtcm      x1  ops     163840  util  12.0%
+    memory.axi_data  x1  ops        320  util   0.0%
+    memory.axi_outstanding x1  ops        320  util   0.0%
+    memory.ext_mem_link x1  ops         64  util   4.9%
+============================================================

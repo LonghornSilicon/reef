@@ -18,6 +18,7 @@ are in SETUP.md.
 | `scripts/` | Build, run, metrics and report scripts |
 | `patches/sim/` | Simulator changes |
 | `patches/firmware/` | One patch per firmware tree |
+| `matrix-vs-vector/` | Microbenchmark: matrix array vs iso-area vector units, weights from flash, normal LSUs |
 
 ## Rebuilding
 

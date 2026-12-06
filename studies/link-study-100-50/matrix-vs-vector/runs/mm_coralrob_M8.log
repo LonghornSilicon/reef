@@ -1,0 +1,85 @@
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/matrix/coral_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/memory/xspi_str.yaml"
+  [in] Configuration: Parameter "top.matrix.params.mtx_pe_rows" <- value: "8"
+  [in] Configuration: Parameter "top.matrix.params.mtx_pe_cols" <- value: "4"
+  [in] Configuration: Parameter "top.memory.params.ext_mem_bytes_per_cycle" <- value: "2"
+  [in] Configuration: Parameter "top.core.rob.params.rob_entries" <- value: "64"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_load_reg_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_store_reg_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_switch_cycles" <- value: "2"
+
+Setting up Simulation Content...
+Resources:
+  dispatch, fetch, lsu, matrix, memory, rob, scalar_exec, vector
+Building tree...
+Configuring tree...
+Finalizing tree...
+Preparing to run...
+Meta-Parameters:
+  architecture: NONE
+  is_final_config: false
+Non-default model parameters: 24
+Running...
+Running Complete
+  Simulation Performance      : wall(0.1600), system(0.0000), user(0.1600)
+  Scheduler Tick Rate  (KTPS): 433.331  (1k ticks per second)
+  Scheduler Event Rate (KEPS): 1264.63 KEPS (1k events per second)
+  Scheduler Events Fired: 202341
+Run Successful!
+Saving reports...
+
+==================== reef_perf summary ====================
+  program             : elfs/mm_M8.elf
+  instructions retired: 31348
+  cycles              : 69331
+  IPC                 : 0.452
+  taken branches/jumps: 1084
+  ROI cycles (mcycle) : 69290
+
+  Dispatch: cycles with no dispatch, by cause
+    (dispatched)               14234   20.5%
+    ibuf_empty                   250    0.4%
+    raw_hazard                 11520   16.6%
+    waw_hazard                 29034   41.9%
+    rob_full                     384    0.6%
+    lsu_queue_full             13880   20.0%
+    vector_queue_full              0    0.0%
+    matrix_queue_full              0    0.0%
+
+  Top-down: dispatch slots (4 per cycle; docs/topdown.md)
+    retiring                   31348   11.3%
+    frontend_bound              1458    0.5%
+      branch_resteer             807    0.3%
+      fetch_bandwidth            651    0.2%
+    backend_bound             244402   88.2%
+      core                     68208   24.6%
+      memory                  176191   63.6%
+      vector                       0    0.0%
+      matrix                       3    0.0%
+
+  Pools: utilization (busy cycles / (resources * cycles))
+    core.alu         x4  ops      16679  util   6.0%
+    core.mul         x1  ops          0  util   0.0%
+    core.div         x1  ops          0  util   0.0%
+    core.fpu         x1  ops          0  util   0.0%
+    core.fdiv        x1  ops          0  util   0.0%
+    core.lsu         x1  ops      12608  util  58.1%
+    vector.alu       x2  ops          4  util   0.0%
+    vector.mul       x2  ops          0  util   0.0%
+    vector.div       x1  ops          0  util   0.0%
+    vector.fdiv      x1  ops          0  util   0.0%
+    vector.fma       x2  ops          0  util   0.0%
+    vector.permute_reduce x1  ops          0  util   0.0%
+    vector.fp_reduce x1  ops          0  util   0.0%
+    matrix.matrix_cmd x1  ops       4102  util   5.9%
+    matrix.matrix_array x1  ops       2048  util  23.6%
+    matrix.matrix_ctrl x1  ops          6  util   0.1%
+    memory.itcm      x1  ops          0  util   0.0%
+    memory.itcm_fetch x1  ops      16967  util  24.5%
+    memory.dtcm      x1  ops      12288  util  20.7%
+    memory.axi_data  x1  ops        320  util   0.5%
+    memory.axi_outstanding x1  ops        320  util   0.9%
+    memory.ext_mem_link x1  ops         64  util  96.2%
+============================================================

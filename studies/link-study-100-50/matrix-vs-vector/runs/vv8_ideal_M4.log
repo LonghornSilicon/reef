@@ -1,0 +1,99 @@
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/matrix/coral_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/memory/xspi_str.yaml"
+  [in] Configuration: Parameter "top.matrix.params.mtx_pe_rows" <- value: "8"
+  [in] Configuration: Parameter "top.matrix.params.mtx_pe_cols" <- value: "4"
+  [in] Configuration: Parameter "top.memory.params.ext_mem_bytes_per_cycle" <- value: "2"
+  [in] Configuration: Parameter "top.core.rob.params.rob_entries" <- value: "64"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_load_reg_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_store_reg_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_switch_cycles" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_scalar_latency_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_scalar_occupancy_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_queue_entries" <- value: "64"
+  [in] Configuration: Parameter "top.vector.params.vec_pool_counts" <- value: "[16,16,8,8,16,8,8]"
+  [in] Configuration: Parameter "top.vector.params.vec_station_entries" <- value: "[64,64,32,64,32]"
+  [in] Configuration: Parameter "top.vector.params.vec_rob_entries" <- value: "64"
+  [in] Configuration: Parameter "top.vector.params.vec_retire_width" <- value: "32"
+  [in] Configuration: Parameter "top.vector.params.vec_dispatch_width" <- value: "24"
+  [in] Configuration: Parameter "top.vector.params.vec_uop_queue_entries" <- value: "128"
+  [in] Configuration: Parameter "top.vector.params.vec_de2_uop_width" <- value: "48"
+  [in] Configuration: Parameter "top.vector.params.vec_de1_width" <- value: "16"
+  [in] Configuration: Parameter "top.vector.params.vec_de2_width" <- value: "16"
+  [in] Configuration: Parameter "top.vector.params.vec_queue_entries" <- value: "64"
+  [in] Configuration: Parameter "top.vector.params.vec_legal_queue_entries" <- value: "64"
+
+Setting up Simulation Content...
+Resources:
+  dispatch, fetch, lsu, matrix, memory, rob, scalar_exec, vector
+Building tree...
+Configuring tree...
+Finalizing tree...
+Preparing to run...
+Meta-Parameters:
+  architecture: NONE
+  is_final_config: false
+Non-default model parameters: 33
+Running...
+Running Complete
+  Simulation Performance      : wall(0.5500), system(0.0000), user(0.5400)
+  Scheduler Tick Rate  (KTPS): 137.113  (1k ticks per second)
+  Scheduler Event Rate (KEPS): 786.172 KEPS (1k events per second)
+  Scheduler Events Fired: 424533
+Run Successful!
+Saving reports...
+
+==================== reef_perf summary ====================
+  program             : elfs/vv_M4.elf
+  instructions retired: 92573
+  cycles              : 74039
+  IPC                 : 1.250
+  taken branches/jumps: 2366
+  ROI cycles (mcycle) : 74026
+
+  Dispatch: cycles with no dispatch, by cause
+    (dispatched)               42765   57.8%
+    ibuf_empty                  5124    6.9%
+    raw_hazard                 25088   33.9%
+    waw_hazard                  1057    1.4%
+    rob_full                       0    0.0%
+    lsu_queue_full                 0    0.0%
+    vector_queue_full              0    0.0%
+    matrix_queue_full              0    0.0%
+
+  Top-down: dispatch slots (4 per cycle; docs/topdown.md)
+    retiring                   92573   31.3%
+    frontend_bound             35538   12.0%
+      branch_resteer            8042    2.7%
+      fetch_bandwidth          27496    9.3%
+    backend_bound             168025   56.7%
+      core                     82771   28.0%
+      memory                   85254   28.8%
+      vector                       0    0.0%
+      matrix                       0    0.0%
+
+  Pools: utilization (busy cycles / (resources * cycles))
+    core.alu         x4  ops      55382  util  18.7%
+    core.mul         x1  ops          0  util   0.0%
+    core.div         x1  ops          0  util   0.0%
+    core.fpu         x1  ops          0  util   0.0%
+    core.fdiv        x1  ops          0  util   0.0%
+    core.lsu         x1  ops      20800  util  28.2%
+    vector.alu       x16  ops      32792  util   2.8%
+    vector.mul       x16  ops     131072  util  11.1%
+    vector.div       x8  ops          0  util   0.0%
+    vector.fdiv      x8  ops          0  util   0.0%
+    vector.fma       x16  ops          0  util   0.0%
+    vector.permute_reduce x8  ops          0  util   0.0%
+    vector.fp_reduce x8  ops          0  util   0.0%
+    matrix.matrix_cmd x1  ops          0  util   0.0%
+    matrix.matrix_array x1  ops          0  util   0.0%
+    matrix.matrix_ctrl x1  ops          0  util   0.0%
+    memory.itcm      x1  ops          0  util   0.0%
+    memory.itcm_fetch x1  ops      29512  util  39.9%
+    memory.dtcm      x1  ops      20480  util  27.7%
+    memory.axi_data  x1  ops        320  util   0.4%
+    memory.axi_outstanding x1  ops        320  util   0.9%
+    memory.ext_mem_link x1  ops         64  util  90.1%
+============================================================

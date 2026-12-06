@@ -1,0 +1,69 @@
+{
+  "program": "elfs/vv_M2.elf",
+  "instructions": 47067,
+  "functional_instructions": 47067,
+  "cycles": 69768,
+  "ipc": 0.674622,
+  "taken_redirects": 1215,
+  "mcycle_reads": [7, 69759],
+  "roi_cycles": 69752,
+  "roi_instructions": 47054,
+  "dispatch": {
+    "cycles_with_dispatch": 24910,
+    "stall_ibuf_empty": 321,
+    "stall_raw_hazard": 25597,
+    "stall_waw_hazard": 4037,
+    "stall_rob_full": 14705,
+    "stall_lsu_queue_full": 189,
+    "stall_vector_queue_full": 0,
+    "stall_matrix_queue_full": 0
+  },
+  "topdown": {
+    "dispatch_width": 4,
+    "slots": 279036,
+    "retiring": 47067,
+    "frontend_bound": {"branch_resteer": 960, "fetch_bandwidth": 2249},
+    "backend_bound": {
+      "core": {"raw_hazard": 45523, "rob_full": 264},
+      "memory": {"raw_hazard": 92403, "waw_hazard": 16274, "rob_full": 175, "lsu_queue_full": 945},
+      "vector": {"rob_full": 73176},
+      "matrix": {}
+    }
+  },
+  "pools": {
+    "alu": {"count": 4, "ops": 28308, "busy_cycles": 28308},
+    "mul": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "div": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "fpu": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "fdiv": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "lsu": {"count": 1, "ops": 10560, "busy_cycles": 25920},
+    "alu": {"count": 2, "ops": 16408, "busy_cycles": 16408},
+    "mul": {"count": 2, "ops": 65536, "busy_cycles": 65536},
+    "div": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "fdiv": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "fma": {"count": 2, "ops": 0, "busy_cycles": 0},
+    "permute_reduce": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "fp_reduce": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "matrix_cmd": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "matrix_array": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "matrix_ctrl": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "itcm": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "itcm_fetch": {"count": 1, "ops": 22215, "busy_cycles": 22215},
+    "dtcm": {"count": 1, "ops": 10240, "busy_cycles": 10240},
+    "axi_data": {"count": 1, "ops": 320, "busy_cycles": 320},
+    "axi_outstanding": {"count": 1, "ops": 320, "busy_cycles": 640},
+    "ext_mem_link": {"count": 1, "ops": 64, "busy_cycles": 66688}
+  },
+  "matrix": {
+    "ops": {"zero": 0, "discard": 0, "move_to_tile": 0, "move_to_vector": 0, "tile_load": 0, "tile_store": 0, "mac": 0, "nop": 0},
+    "useful_macs": 0,
+    "capacity_macs": 0,
+    "mac_utilization": 0,
+    "array_busy_cycles": 0,
+    "mem_beats": 0,
+    "subtile_reads": 0,
+    "subtile_writes": 0,
+    "area_um2": null,
+    "energy_pj": null
+  }
+}

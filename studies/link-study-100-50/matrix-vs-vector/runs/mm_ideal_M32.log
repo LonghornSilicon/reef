@@ -1,0 +1,88 @@
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/matrix/coral_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/memory/xspi_str.yaml"
+  [in] Configuration: Parameter "top.matrix.params.mtx_pe_rows" <- value: "8"
+  [in] Configuration: Parameter "top.matrix.params.mtx_pe_cols" <- value: "4"
+  [in] Configuration: Parameter "top.memory.params.ext_mem_bytes_per_cycle" <- value: "2"
+  [in] Configuration: Parameter "top.core.rob.params.rob_entries" <- value: "64"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_load_reg_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_store_reg_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_switch_cycles" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_scalar_latency_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_scalar_occupancy_overhead" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_queue_entries" <- value: "64"
+
+Setting up Simulation Content...
+Resources:
+  dispatch, fetch, lsu, matrix, memory, rob, scalar_exec, vector
+Building tree...
+Configuring tree...
+Finalizing tree...
+Preparing to run...
+Meta-Parameters:
+  architecture: NONE
+  is_final_config: false
+Non-default model parameters: 22
+Running...
+Running Complete
+  Simulation Performance      : wall(0.2200), system(0.0000), user(0.2200)
+  Scheduler Tick Rate  (KTPS): 313.714  (1k ticks per second)
+  Scheduler Event Rate (KEPS): 1158.6 KEPS (1k events per second)
+  Scheduler Events Fired: 254893
+Run Successful!
+Saving reports...
+
+==================== reef_perf summary ====================
+  program             : elfs/mm_M32.elf
+  instructions retired: 44684
+  cycles              : 69015
+  IPC                 : 0.647
+  taken branches/jumps: 1072
+  ROI cycles (mcycle) : 68966
+
+  Dispatch: cycles with no dispatch, by cause
+    (dispatched)               22421   32.5%
+    ibuf_empty                   328    0.5%
+    raw_hazard                 15616   22.6%
+    waw_hazard                 30195   43.8%
+    rob_full                     419    0.6%
+    lsu_queue_full                 0    0.0%
+    vector_queue_full              0    0.0%
+    matrix_queue_full              0    0.0%
+
+  Top-down: dispatch slots (4 per cycle; docs/topdown.md)
+    retiring                   44684   16.2%
+    frontend_bound              5678    2.1%
+      branch_resteer            1023    0.4%
+      fetch_bandwidth           4655    1.7%
+    backend_bound             225554   81.7%
+      core                    102973   37.3%
+      memory                  122578   44.4%
+      vector                       0    0.0%
+      matrix                       3    0.0%
+
+  Pools: utilization (busy cycles / (resources * cycles))
+    core.alu         x4  ops      23871  util   8.6%
+    core.mul         x1  ops          0  util   0.0%
+    core.div         x1  ops          0  util   0.0%
+    core.fpu         x1  ops          0  util   0.0%
+    core.fdiv        x1  ops          0  util   0.0%
+    core.lsu         x1  ops      16704  util  24.3%
+    vector.alu       x2  ops          4  util   0.0%
+    vector.mul       x2  ops          0  util   0.0%
+    vector.div       x1  ops          0  util   0.0%
+    vector.fdiv      x1  ops          0  util   0.0%
+    vector.fma       x2  ops          0  util   0.0%
+    vector.permute_reduce x1  ops          0  util   0.0%
+    vector.fp_reduce x1  ops          0  util   0.0%
+    matrix.matrix_cmd x1  ops       7174  util  10.4%
+    matrix.matrix_array x1  ops       4096  util  47.5%
+    matrix.matrix_ctrl x1  ops          6  util   0.1%
+    memory.itcm      x1  ops          0  util   0.0%
+    memory.itcm_fetch x1  ops      19194  util  27.8%
+    memory.dtcm      x1  ops      16384  util  23.7%
+    memory.axi_data  x1  ops        320  util   0.5%
+    memory.axi_outstanding x1  ops        320  util   0.9%
+    memory.ext_mem_link x1  ops         64  util  96.6%
+============================================================
