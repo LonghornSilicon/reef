@@ -47,18 +47,49 @@ namespace npu {
 #define E2E_LOCAL_WINDOW 32
 #endif
 
+// ---- Sweep variants (coral/arch_sweep) ------------------------------------
+// Each flag changes one thing against the W4A4KV4 baseline; 0 or unset keeps
+// the baseline.
+//   E2E_W8         int8 weights (no int4 support): 2 KB chunks, no unpack
+//   E2E_W4_NATIVE  native int4 lane: int4 bytes from flash, no vector unpack,
+//                  the matrix engine takes the packed bytes directly (timing
+//                  model only: it issues half the int8 vtmm of the unpacked
+//                  path, as a lane doing two int4 k-steps per byte would)
+//   E2E_KV8        int8 KV cache (no int4 KV support): 2x PSRAM bytes, no
+//                  unpack or repack
+//   E2E_NO_MATRIX  no matrix engine: every MAC on the vector unit
+//   E2E_NO_DMA     no DMA: the core copies with vector loads and stores
+#ifndef E2E_W8
+#define E2E_W8 0
+#endif
+#ifndef E2E_W4_NATIVE
+#define E2E_W4_NATIVE 0
+#endif
+#ifndef E2E_KV8
+#define E2E_KV8 0
+#endif
+#ifndef E2E_NO_MATRIX
+#define E2E_NO_MATRIX 0
+#endif
+#ifndef E2E_NO_DMA
+#define E2E_NO_DMA 0
+#endif
+static_assert(!(E2E_W8 && E2E_W4_NATIVE), "pick one weight format");
+
 constexpr uint32_t kHidden = E2E_HIDDEN;           // features per token
 constexpr uint32_t kNumHeads = 16;                 // head count: an assumption
 constexpr uint32_t kHeadDim = kHidden / kNumHeads; // 32
 constexpr uint32_t kKvBlock = 16 * kHeadDim; // unpacked bytes: 16 positions
 constexpr uint32_t kKvPacked = kKvBlock / 2; // int4 bytes of one KV block
-constexpr uint32_t kMlpDim = 4 * kHidden;    // MLP inner features
+// Bytes of one KV block in the PSRAM: packed int4, or int8 with E2E_KV8.
+constexpr uint32_t kKvBytes = E2E_KV8 ? kKvBlock : kKvPacked;
+constexpr uint32_t kMlpDim = 4 * kHidden; // MLP inner features
 constexpr uint32_t kNumLayers = E2E_LAYERS;
 constexpr uint32_t kVocab = E2E_VOCAB;
 // Whole 64-column groups; the pad rows get a -inf bias.
 constexpr uint32_t kVocabPadded = (kVocab + 63) / 64 * 64;
 constexpr uint32_t kMaxContext = E2E_MAX_CONTEXT;
-constexpr uint32_t kKvBlocks = kMaxContext / 16; // KV blocks of 16 positions
+constexpr uint32_t kKvBlocks = kMaxContext / 16;    // KV blocks of 16 positions
 constexpr uint32_t kLocalWindow = E2E_LOCAL_WINDOW; // odd layers
 constexpr uint32_t kMaxPositions = kMaxContext;     // position embeddings
 static_assert(kHeadDim % 16 == 0 && kHidden % 64 == 0, "tile shapes");
@@ -82,9 +113,11 @@ constexpr uint32_t kBlockTokens = E2E_BLOCK_TOKENS;
 // positions p and p + 8.
 constexpr uint32_t align64(uint32_t bytes) { return (bytes + 63) & ~63U; }
 constexpr uint32_t kChunkRows = 32; // weight rows per DMA chunk
-constexpr uint32_t kChunkBytes = kChunkRows * 64 / 2; // 1 KB packed
+// Bytes per weight row of a 64-column group: 32 packed int4, 64 with E2E_W8.
+constexpr uint32_t kGroupRowBytes = E2E_W8 ? 64 : 32;
+constexpr uint32_t kChunkBytes = kChunkRows * kGroupRowBytes; // 1 KB packed
 constexpr uint32_t linear_bytes(uint32_t in_dim, uint32_t out_dim) {
-    return out_dim / 64 * (in_dim * 64 / 2 + 256);
+    return out_dim / 64 * (in_dim * kGroupRowBytes + 256);
 }
 constexpr uint32_t kRowBytes = kHidden / 2; // one packed embedding row
 constexpr uint32_t kFlashBase = 0x20000000;
@@ -99,8 +132,7 @@ constexpr uint32_t kFc1Offset = kOutOffset + linear_bytes(kHidden, kHidden);
 constexpr uint32_t kFc2Offset = kFc1Offset + linear_bytes(kHidden, kMlpDim);
 constexpr uint32_t kLayerBytes =
     align64(kFc2Offset + linear_bytes(kMlpDim, kHidden));
-constexpr uint32_t kLayersBase =
-    align64(kPosEmbed + kMaxPositions * kRowBytes);
+constexpr uint32_t kLayersBase = align64(kPosEmbed + kMaxPositions * kRowBytes);
 constexpr uint32_t kFinalNorm = kLayersBase + kNumLayers * kLayerBytes;
 constexpr uint32_t kLmHead = align64(kFinalNorm + kHidden); // [H x VP]
 constexpr uint32_t kFlashEnd = kLmHead + linear_bytes(kHidden, kVocabPadded);
@@ -111,8 +143,7 @@ static_assert(kFlashEnd <= 0x24000000, "weights past the 64 MB flash");
 // 8 MB (reef-perf configs/memory/psram_kv.yaml).
 // KV cache [layer][head][block][packed block].
 constexpr uint32_t kPsramBase = 0x24000000;
-constexpr uint32_t kCacheBytes =
-    kNumLayers * kNumHeads * kKvBlocks * kKvPacked;
+constexpr uint32_t kCacheBytes = kNumLayers * kNumHeads * kKvBlocks * kKvBytes;
 constexpr uint32_t kKeyCache = kPsramBase;
 constexpr uint32_t kValueCache = kKeyCache + kCacheBytes;
 static_assert(kValueCache + kCacheBytes <= kPsramBase + (8U << 20),
@@ -122,6 +153,20 @@ static_assert(kValueCache + kCacheBytes <= kPsramBase + (8U << 20),
 E2E_INLINE uint32_t addr(const void* ptr) {
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr));
 }
+#if E2E_NO_DMA
+// No DMA engine: the core copies with vector loads and stores, so each copy
+// finishes before the next instruction and dma_wait has nothing to wait for.
+E2E_INLINE void dma(uint32_t src, uint32_t dst, uint32_t len) {
+    auto* from = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(src));
+    auto* to = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(dst));
+    for (uint32_t i = 0; i < len;) {
+        const size_t vl = __riscv_vsetvl_e8m4(len - i);
+        __riscv_vse8_v_u8m4(to + i, __riscv_vle8_v_u8m4(from + i, vl), vl);
+        i += vl;
+    }
+}
+E2E_INLINE void dma_wait() {}
+#else
 E2E_INLINE void dma(uint32_t src, uint32_t dst, uint32_t len) {
     auto* regs = reinterpret_cast<volatile uint32_t*>(0x40000000);
     regs[0] = src;
@@ -133,12 +178,14 @@ E2E_INLINE void dma(uint32_t src, uint32_t dst, uint32_t len) {
 E2E_INLINE void dma_wait() {
     (void)reinterpret_cast<volatile uint32_t*>(0x40000000)[4];
 }
+#endif
 
 // ---- Zvt (CoralNPU matrix extension v0.4) ----------------------------------
 // Encodings: reef-perf/microbenchmarks/matrix/zvt.inc. The accumulator is
 // int32 tile group mt0-mt3: C[tile_rows x 16] += A^T B with A rows in v8..v14
 // (tile_rows lanes) and B rows in v16..v22 (16 lanes), 4 k-steps per
 // instruction.
+#if !E2E_NO_MATRIX
 E2E_INLINE void msetmtype(uint32_t mtype_value, uint32_t vtype_value) {
     asm volatile(".insn r 0x57, 7, 0x42, x0, %0, %1" ::"r"(mtype_value),
                  "r"(vtype_value)
@@ -273,20 +320,19 @@ E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
     "vsra.vi v16, " s0 ", 4\n\tvsra.vi v18, " s1 ", 4\n\t"                     \
     "vsra.vi v20, " s2 ", 4\n\tvsra.vi v22, " s3 ", 4\n\t"                     \
     ".insn r 0x77, 0, 0x79, " #rd ", x16, x8\n\t"
-        E2E_LOW("v24", "v28", "v0", "v4", x1)
-        E2E_LOW("v25", "v29", "v1", "v5", x9)
-        E2E_LOW("v26", "v30", "v2", "v6", x17)
-        E2E_LOW("v27", "v31", "v3", "v7", x25)
-        "vle8.v v8, (%3)\n\tadd %3, %3, %7\n\t"
-        "vle8.v v10, (%3)\n\tadd %3, %3, %7\n\t"
-        "vle8.v v12, (%3)\n\tadd %3, %3, %7\n\t"
-        "vle8.v v14, (%3)\n\tadd %3, %3, %7\n\t"
-        E2E_HIGH("v24", "v28", "v0", "v4", x1)
-        E2E_HIGH("v25", "v29", "v1", "v5", x9)
-        E2E_HIGH("v26", "v30", "v2", "v6", x17)
-        E2E_HIGH("v27", "v31", "v3", "v7", x25)
-        "addi %2, %2, -1\n\t"
-        "bnez %2, 1b"
+        E2E_LOW("v24", "v28", "v0", "v4", x1) E2E_LOW(
+            "v25", "v29", "v1", "v5", x9) E2E_LOW("v26", "v30", "v2", "v6", x17)
+            E2E_LOW("v27", "v31", "v3", "v7",
+                    x25) "vle8.v v8, (%3)\n\tadd %3, %3, %7\n\t"
+                         "vle8.v v10, (%3)\n\tadd %3, %3, %7\n\t"
+                         "vle8.v v12, (%3)\n\tadd %3, %3, %7\n\t"
+                         "vle8.v v14, (%3)\n\tadd %3, %3, %7\n\t" E2E_HIGH(
+                             "v24", "v28", "v0", "v4", x1)
+                             E2E_HIGH("v25", "v29", "v1", "v5", x9)
+                                 E2E_HIGH("v26", "v30", "v2", "v6", x17)
+                                     E2E_HIGH("v27", "v31", "v3", "v7",
+                                              x25) "addi %2, %2, -1\n\t"
+                                                   "bnez %2, 1b"
 #undef E2E_LOW
 #undef E2E_HIGH
         : "+r"(a_rows), "+r"(packed), "+r"(sets), "+r"(a_high)
@@ -296,6 +342,133 @@ E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
           "v14", "v16", "v18", "v20", "v22", "v24", "v25", "v26", "v27", "v28",
           "v29", "v30", "v31", "vl", "vtype", "memory");
 }
+
+#else  // E2E_NO_MATRIX
+// No matrix engine. The same entry points run on the vector unit: the four
+// int32 accumulators live in the DTCM as [acc][row][16 columns], vtmv reads a
+// row or a column back, and the MACs are widening vector multiply-adds.
+// vtzero only marks an accumulator empty; the next MAC writes it without
+// reading it.
+inline int32_t vacc[4][16][16];
+inline bool vacc_empty[4];
+inline uint32_t vtile_rows = 1;
+
+constexpr uint32_t kColumnSlice = 1U << 24;
+constexpr uint32_t acc_tile(uint32_t acc) { return (4 * acc) << 27; }
+E2E_INLINE void config_int32() {}
+E2E_INLINE void config_int8(uint32_t tile_rows) { vtile_rows = tile_rows; }
+E2E_INLINE void vtzero(bool all = false) {
+    vacc_empty[0] = true;
+    if (all) {
+        vacc_empty[1] = vacc_empty[2] = vacc_empty[3] = true;
+    }
+}
+E2E_INLINE vint32m4_t vtmv(uint32_t slice) {
+    const uint32_t acc = (slice >> 29) & 3;
+    const uint32_t j = slice & 15;
+    if (vacc_empty[acc]) {
+        return __riscv_vmv_v_x_i32m4(0, 16);
+    }
+    if (slice & kColumnSlice) {
+        return __riscv_vlse32_v_i32m4(&vacc[acc][0][j], 64, 16);
+    }
+    return __riscv_vle32_v_i32m4(vacc[acc][j], 16);
+}
+// Row r of accumulator g, zero if the accumulator is marked empty.
+E2E_INLINE vint32m4_t acc_row(uint32_t g, uint32_t r) {
+    return vacc_empty[g] ? __riscv_vmv_v_x_i32m4(0, 16)
+                         : __riscv_vle32_v_i32m4(vacc[g][r], 16);
+}
+// acc += a * b for one k: b is 16 int8 lanes, a one A element.
+template <bool kSigned>
+E2E_INLINE vint32m4_t mac_step(vint32m4_t acc, vint8m1_t b, const void* a) {
+    const vint16m2_t prod =
+        kSigned
+            ? __riscv_vwmul_vx_i16m2(b, *static_cast<const int8_t*>(a), 16)
+            : __riscv_vwmulsu_vx_i16m2(b, *static_cast<const uint8_t*>(a), 16);
+    return __riscv_vwadd_wv_i32m4(acc, prod, 16);
+}
+// As mac4 below: steps x 4 k, B rows 64 bytes apart, accumulators 0-3. One
+// B row is the 64 columns of all four accumulators, so each k is one 64-lane
+// load, one widening multiply and two widening adds into int32 halves.
+E2E_INLINE void mac4(const void* a_rows, uint32_t a_stride, const void* b_rows,
+                     uint32_t steps) {
+    const auto* a = static_cast<const int8_t*>(a_rows);
+    const auto* b = static_cast<const int8_t*>(b_rows);
+    int32_t sums[64];
+    for (uint32_t r = 0; r < vtile_rows; ++r) {
+        vint32m8_t low = __riscv_vmv_v_x_i32m8(0, 32);  // columns 0-31
+        vint32m8_t high = __riscv_vmv_v_x_i32m8(0, 32); // columns 32-63
+        for (uint32_t k = 0; k < steps * 4; ++k) {
+            const vint16m8_t prod = __riscv_vwmul_vx_i16m8(
+                __riscv_vle8_v_i8m4(b + k * 64, 64), a[k * a_stride + r], 64);
+            low = __riscv_vwadd_wv_i32m8(
+                low, __riscv_vget_v_i16m8_i16m4(prod, 0), 32);
+            high = __riscv_vwadd_wv_i32m8(
+                high, __riscv_vget_v_i16m8_i16m4(prod, 1), 32);
+        }
+        __riscv_vse32_v_i32m8(sums, low, 32);
+        __riscv_vse32_v_i32m8(sums + 32, high, 32);
+        for (uint32_t g = 0; g < 4; ++g) {
+            __riscv_vse32_v_i32m4(
+                vacc[g][r],
+                __riscv_vadd_vv_i32m4(acc_row(g, r),
+                                      __riscv_vle32_v_i32m4(sums + g * 16, 16),
+                                      16),
+                16);
+        }
+    }
+    vacc_empty[0] = vacc_empty[1] = vacc_empty[2] = vacc_empty[3] = false;
+}
+// As mac below: steps x 4 k into accumulator 0.
+template <bool kSigned>
+E2E_INLINE void mac(const void* a_rows, uint32_t a_stride, const void* b_rows,
+                    uint32_t b_stride, uint32_t steps) {
+    const auto* a = static_cast<const uint8_t*>(a_rows);
+    const auto* b = static_cast<const int8_t*>(b_rows);
+    for (uint32_t r = 0; r < vtile_rows; ++r) {
+        vint32m4_t acc = acc_row(0, r);
+        for (uint32_t k = 0; k < steps * 4; ++k) {
+            acc = mac_step<kSigned>(acc,
+                                    __riscv_vle8_v_i8m1(b + k * b_stride, 16),
+                                    a + k * a_stride + r);
+        }
+        __riscv_vse32_v_i32m4(vacc[0][r], acc, 16);
+    }
+    vacc_empty[0] = false;
+}
+// As mac4_i4 below: one packed 1 KB chunk (32 weight rows x 64 columns).
+// Each packed row is unpacked once into 64 int8 lanes; products sum in int16
+// (32 x 8 x 8 fits) and are added into the int32 accumulators per chunk.
+E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
+                        uint32_t tile_rows) {
+    int16_t sums[64];
+    for (uint32_t r = 0; r < tile_rows; ++r) {
+        vint16m8_t sum = __riscv_vmv_v_x_i16m8(0, 64);
+        for (uint32_t p = 0; p < 16; ++p) {
+            const vint8m4_t bytes = __riscv_vreinterpret_v_u8m4_i8m4(
+                __riscv_vle8_v_u8m4(packed + p * 64, 64));
+            const vint8m4_t low =
+                __riscv_vsra_vx_i8m4(__riscv_vsll_vx_i8m4(bytes, 4, 64), 4, 64);
+            const vint8m4_t high = __riscv_vsra_vx_i8m4(bytes, 4, 64);
+            sum = __riscv_vwmacc_vx_i16m8(sum, a_rows[p * kBlockTokens + r],
+                                          low, 64);
+            sum = __riscv_vwmacc_vx_i16m8(
+                sum, a_rows[(16 + p) * kBlockTokens + r], high, 64);
+        }
+        __riscv_vse16_v_i16m8(sums, sum, 64);
+        for (uint32_t g = 0; g < 4; ++g) {
+            __riscv_vse32_v_i32m4(
+                vacc[g][r],
+                __riscv_vwadd_wv_i32m4(acc_row(g, r),
+                                       __riscv_vle16_v_i16m2(sums + g * 16, 16),
+                                       16),
+                16);
+        }
+    }
+    vacc_empty[0] = vacc_empty[1] = vacc_empty[2] = vacc_empty[3] = false;
+}
+#endif // E2E_NO_MATRIX
 
 // Unpacks n packed bytes (n % 16 == 0) into 2n int8: out[0, n) from the low
 // nibbles, out[n, 2n) from the high nibbles.

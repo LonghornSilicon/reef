@@ -144,18 +144,18 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
                                      ? (start_pos + 1 - kLocalWindow) >> 4
                                      : 0;
     const uint32_t key_base =
-        kKeyCache + layer * kNumHeads * kKvBlocks * kKvPacked;
+        kKeyCache + layer * kNumHeads * kKvBlocks * kKvBytes;
     const uint32_t value_base =
-        kValueCache + layer * kNumHeads * kKvBlocks * kKvPacked;
+        kValueCache + layer * kNumHeads * kKvBlocks * kKvBytes;
     auto issue = [&](uint32_t head, uint32_t start_block, uint32_t buf) {
         const uint32_t count = (tail_block + 1 - start_block) < kKvChunk
                                    ? tail_block + 1 - start_block
                                    : kKvChunk;
-        const uint32_t offset = (head * kKvBlocks + start_block) * kKvPacked;
+        const uint32_t offset = (head * kKvBlocks + start_block) * kKvBytes;
         dma(key_base + offset, addr(dtcm.shared.attn.kv_buf[buf][0]),
-            count * kKvPacked);
+            count * kKvBytes);
         dma(value_base + offset, addr(dtcm.shared.attn.kv_buf[buf][1]),
-            count * kKvPacked);
+            count * kKvBytes);
     };
     uint32_t head = 0;
     uint32_t start_block = first_block;
@@ -183,14 +183,19 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
         for (uint32_t block = start_block;
              block <= tail_block && block < start_block + kKvChunk; ++block) {
             uint8_t* key_packed = dtcm.shared.attn.kv_buf[buf][0] +
-                                  (block - start_block) * kKvPacked;
+                                  (block - start_block) * kKvBytes;
             uint8_t* value_packed = dtcm.shared.attn.kv_buf[buf][1] +
-                                    (block - start_block) * kKvPacked;
+                                    (block - start_block) * kKvBytes;
+#if E2E_KV8 // int8 blocks: use them in place
+            int8_t* key_block = reinterpret_cast<int8_t*>(key_packed);
+            uint8_t* value_block = value_packed;
+#else
             int8_t* key_block = dtcm.shared.attn.key_block;
             uint8_t* value_block = dtcm.shared.attn.value_block;
             unpack_i4(key_packed, key_block, kKvPacked);
             unpack_i4(value_packed, reinterpret_cast<int8_t*>(value_block),
                       kKvPacked);
+#endif
             if (block ==
                 tail_block) { // insert the new tokens at positions tail_col..
                 for (uint32_t j = 0; j < kHeadDim; ++j) {
@@ -214,12 +219,14 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
             attend_block(head, block, reinterpret_cast<uint8_t*>(key_block),
                          value_block, tokens, start_pos, local);
             if (block == tail_block) { // repack the newest block, write back
+#if !E2E_KV8
                 pack_i4(key_block, key_packed, kKvPacked);
                 pack_i4(reinterpret_cast<const int8_t*>(value_block),
                         value_packed, kKvPacked);
-                const uint32_t offset = (head * kKvBlocks + block) * kKvPacked;
-                dma(addr(key_packed), key_base + offset, kKvPacked);
-                dma(addr(value_packed), value_base + offset, kKvPacked);
+#endif
+                const uint32_t offset = (head * kKvBlocks + block) * kKvBytes;
+                dma(addr(key_packed), key_base + offset, kKvBytes);
+                dma(addr(value_packed), value_base + offset, kKvBytes);
             }
         }
         if (start_block + kKvChunk >
