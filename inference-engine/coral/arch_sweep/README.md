@@ -13,15 +13,15 @@ trained on #16 yet; that is the first training experiment.
 
 | ELF | Change against the baseline | ROI cycles |
 |---|---|---:|
-| `baseline.elf` | none: int4 weights, KV and activations; int4 unpacked on the vector unit | 4,940,839 |
-| `no_int4.elf` | no int4 support: int8 weights (2 KB chunks) and int8 KV cache | 4,994,202 |
-| `native_int4_lane.elf` | native int4 lane: packed int4 straight into the matrix engine, no unpack (timing model, below) | 3,615,361 |
-| `int8_kv_cache.elf` | no int4 KV: KV cache in int8 (2x PSRAM bytes, no unpack or repack) | 4,847,063 |
-| `no_matrix_engine.elf` | no matrix engine: every MAC on the vector unit | 4,896,731 |
-| `no_dma.elf` | no DMA: the core copies flash and PSRAM data with vector loads | 21,379,738 |
-| `no_matrix_engine+no_dma.elf` | both of the above | 21,144,031 |
-| `no_int4+no_matrix_engine.elf` | int8 weights and KV, MACs on the vector unit | 7,458,230 |
-| `native_int4_lane+int8_kv_cache.elf` | native int4 lane, int8 KV cache | 3,522,069 |
+| `baseline.elf` | none: int4 weights, KV and activations; int4 unpacked on the vector unit | 4,940,831 |
+| `no_int4.elf` | no int4 support: int8 weights (2 KB chunks) and int8 KV cache | 4,994,194 |
+| `native_int4_lane.elf` | native int4 lane: packed int4 straight into the matrix engine, no unpack (timing model, below) | 3,615,353 |
+| `int8_kv_cache.elf` | no int4 KV: KV cache in int8 (2x PSRAM bytes, no unpack or repack) | 4,847,055 |
+| `no_matrix_engine.elf` | no matrix engine: every MAC on the vector unit | 4,896,723 |
+| `no_dma.elf` | no DMA: the core copies flash and PSRAM data with vector loads | 21,379,730 |
+| `no_matrix_engine+no_dma.elf` | both of the above | 21,144,023 |
+| `no_int4+no_matrix_engine.elf` | int8 weights and KV, MACs on the vector unit | 7,458,222 |
+| `native_int4_lane+int8_kv_cache.elf` | native int4 lane, int8 KV cache | 3,522,061 |
 
 Cycles are from reef-perf b9dc6b6 with the run command below. Build flags are
 in `coral/tools/build_sweep.sh`; `coral/small_kernels/npu.hpp` explains each.

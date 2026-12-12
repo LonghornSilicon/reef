@@ -117,10 +117,6 @@ void layernorm(uint32_t params);
 // weights from flash. in_dim % 32 == 0.
 void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
             const int8_t* act, uint32_t tokens, Mode mode, int8_t* out);
-// attention.cc: kv_append writes the newest token's K and V (staged in
-// dtcm.shared.attn) into that layer's KV cache without attending; early exit
-// uses it for the layers a token skips.
-void kv_append(uint32_t layer, uint32_t start_pos);
 // attention.cc: one layer's attention, Q/K/V staged in dtcm.shared.attn,
 // output into dtcm.normed; reads and extends that layer's KV cache.
 void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos);

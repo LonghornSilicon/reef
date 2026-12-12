@@ -24,11 +24,10 @@ The shape is set by `E2E_HIDDEN`, `E2E_LAYERS`, `E2E_HEADS`, `E2E_MLP`,
 defaults are config #92; config #16 (5.85M) builds with `-DE2E_HIDDEN=256
 -DE2E_LAYERS=6 -DE2E_VOCAB=4096`.
 
-Flags for the sweeps each change one thing against W4A4KV4 (`npu.hpp` and
-`main.cc` explain them): `E2E_W8` (int8 weights), `E2E_W4_NATIVE` (native int4
+Flags for the sweeps each change one thing against W4A4KV4 (`npu.hpp`
+explains them): `E2E_W8` (int8 weights), `E2E_W4_NATIVE` (native int4
 lane, timing model), `E2E_KV8` (int8 KV cache), `E2E_NO_MATRIX` (MACs on the
-vector unit), `E2E_NO_DMA` (core copies), `E2E_RANK` (low-rank linears) and
-`E2E_EXIT_LAYER` / `E2E_EXIT_TAKEN` (early exit). `coral/tools/build_sweep.sh`
+vector unit), `E2E_NO_DMA` (core copies) and `E2E_RANK` (low-rank linears). `coral/tools/build_sweep.sh`
 builds the ELFs in `coral/arch_sweep` and `coral/model_sweep` from them.
 
 ## How int4 is handled

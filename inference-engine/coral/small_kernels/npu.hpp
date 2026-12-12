@@ -67,7 +67,6 @@ namespace npu {
 //   E2E_NO_MATRIX  no matrix engine: every MAC on the vector unit
 //   E2E_NO_DMA     no DMA: the core copies with vector loads and stores
 //   E2E_RANK       low-rank layer linears, W = U V at this rank (0: off)
-//   E2E_EXIT_LAYER early exit after this many layers (0: off), see main.cc
 #ifndef E2E_W8
 #define E2E_W8 0
 #endif

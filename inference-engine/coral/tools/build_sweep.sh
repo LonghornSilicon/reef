@@ -5,8 +5,8 @@
 #
 #   coral/tools/build_sweep.sh arch    config #16 with one hardware change
 #                                      each (or a few at once)
-#   coral/tools/build_sweep.sh models  new model shapes (not yet trained),
-#                                      low rank and early exit
+#   coral/tools/build_sweep.sh models  new model shapes (not yet trained)
+#                                      and low rank
 #   coral/tools/build_sweep.sh         both
 #
 # Builds land in build/sweep/ and the ELFs are copied into the two folders.
@@ -53,7 +53,7 @@ fi
 if [[ $what == all || $what == models ]]; then
     rm -f coral/model_sweep/*.elf
     # New model shapes, none of them in Richard's Nov 22 sweep table, all
-    # smaller than config #16 in int4, plus low rank and early exit on #16.
+    # smaller than config #16 in int4, plus low rank on #16.
     # Compare against coral/arch_sweep/baseline.elf (config #16 as is).
     # Head dim 16 as in #16: 16 heads at 256 hidden, 12 at 192.
     models=(
@@ -62,10 +62,6 @@ if [[ $what == all || $what == models ]]; then
         "192x8_mlp768      -DE2E_HIDDEN=192 -DE2E_LAYERS=8 -DE2E_MLP=768 -DE2E_VOCAB=4096 -DE2E_HEADS=12"
         "256x6_vocab2k     -DE2E_HIDDEN=256 -DE2E_LAYERS=6 -DE2E_MLP=1024 -DE2E_VOCAB=2048 -DE2E_HEADS=16"
         "cfg16_lowrank64   ${cfg16[*]} -DE2E_RANK=64"
-        "cfg16_exit3       ${cfg16[*]} -DE2E_EXIT_LAYER=3"
-        "cfg16_exit4       ${cfg16[*]} -DE2E_EXIT_LAYER=4"
-        "cfg16_exit3_not_taken ${cfg16[*]} -DE2E_EXIT_LAYER=3 -DE2E_EXIT_TAKEN=0"
-        "cfg16_lowrank64+exit3 ${cfg16[*]} -DE2E_RANK=64 -DE2E_EXIT_LAYER=3"
     )
     for m in "${models[@]}"; do
         read -r -a parts <<< "$m"
