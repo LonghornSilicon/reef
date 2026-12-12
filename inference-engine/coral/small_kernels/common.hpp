@@ -8,8 +8,8 @@
 
 namespace npu {
 
-// Packed KV blocks per attention DMA (about 1 KB).
-constexpr uint32_t kKvChunk = kKvPacked < 1024 ? 1024 / kKvPacked : 1;
+// KV blocks per attention DMA (about 1 KB).
+constexpr uint32_t kKvChunk = kKvBytes < 1024 ? 1024 / kKvBytes : 1;
 constexpr int32_t kNegInf = -(1 << 28); // masked score
 // Requantization shift to int4 (placeholder scale).
 constexpr uint32_t kRequantShift = 12;
@@ -24,7 +24,7 @@ struct Attn {
     int8_t query[kHidden * kBlockTokens];
     int8_t key[kHidden * kBlockTokens];    // new K^T, [feature][token]
     uint8_t value[kBlockTokens * kHidden]; // new V, [token][feature]
-    uint8_t kv_buf[2][2][kKvChunk * kKvPacked]; // packed K, V chunks
+    uint8_t kv_buf[2][2][kKvChunk * kKvBytes];  // K, V chunks as stored
     int8_t key_block[kKvBlock];                 // one block, unpacked
     uint8_t value_block[kKvBlock];
 };
@@ -51,6 +51,9 @@ struct Dtcm {
         uint8_t weights[2][kChunkBytes + 256]; // packed chunks (+ bias trailer)
         Softmax softmax;
     } scratch;
+#if E2E_RANK
+    int8_t low_rank[kRank * kBlockTokens + kRowPad]; // V x, between V and U
+#endif
     int32_t act_sum[16];
     int32_t best_logit[16];
     int32_t best_index[16];
@@ -92,7 +95,9 @@ E2E_INLINE void mark() { (void)mcycle(); }
 
 // Turns on matrix state and fills the exp and GeLU tables.
 E2E_INLINE void init_tables() {
+#if !E2E_NO_MATRIX
     asm volatile("csrs mstatus, %0" ::"r"(1U << 29)); // matrix state on
+#endif
     uint32_t decay = 255U << 16;                      // exp(-i/16) * 255
     for (uint32_t i = 0; i < 256; ++i) {
         dtcm.exp_table[i] = static_cast<uint8_t>(decay >> 16);
@@ -112,6 +117,10 @@ void layernorm(uint32_t params);
 // weights from flash. in_dim % 32 == 0.
 void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
             const int8_t* act, uint32_t tokens, Mode mode, int8_t* out);
+// attention.cc: kv_append writes the newest token's K and V (staged in
+// dtcm.shared.attn) into that layer's KV cache without attending; early exit
+// uses it for the layers a token skips.
+void kv_append(uint32_t layer, uint32_t start_pos);
 // attention.cc: one layer's attention, Q/K/V staged in dtcm.shared.attn,
 // output into dtcm.normed; reads and extends that layer's KV cache.
 void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos);

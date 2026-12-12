@@ -19,10 +19,17 @@ layout and the arithmetic changed.
 | Model in flash | about 74.5 MB | 5.89 MB |
 | KV cache per position | 8 KB | 512 B (128 KB for all 256 positions) |
 
-The shape is set by `E2E_HIDDEN`, `E2E_LAYERS`, `E2E_HEADS`, `E2E_VOCAB`,
-`E2E_MAX_CONTEXT` and `E2E_LOCAL_WINDOW` in `npu.hpp`. The defaults are
-config #92; config #16 (5.85M) builds with `-DE2E_HIDDEN=256 -DE2E_LAYERS=6
--DE2E_VOCAB=4096`.
+The shape is set by `E2E_HIDDEN`, `E2E_LAYERS`, `E2E_HEADS`, `E2E_MLP`,
+`E2E_VOCAB`, `E2E_MAX_CONTEXT` and `E2E_LOCAL_WINDOW` in `npu.hpp`. The
+defaults are config #92; config #16 (5.85M) builds with `-DE2E_HIDDEN=256
+-DE2E_LAYERS=6 -DE2E_VOCAB=4096`.
+
+Flags for the sweeps each change one thing against W4A4KV4 (`npu.hpp` and
+`main.cc` explain them): `E2E_W8` (int8 weights), `E2E_W4_NATIVE` (native int4
+lane, timing model), `E2E_KV8` (int8 KV cache), `E2E_NO_MATRIX` (MACs on the
+vector unit), `E2E_NO_DMA` (core copies), `E2E_RANK` (low-rank linears) and
+`E2E_EXIT_LAYER` / `E2E_EXIT_TAKEN` (early exit). `coral/tools/build_sweep.sh`
+builds the ELFs in `coral/arch_sweep` and `coral/model_sweep` from them.
 
 ## How int4 is handled
 

@@ -1,77 +1,64 @@
-# Architecture sweep ELFs (config #16)
+# Architecture sweep ELFs: config #16, one change each
 
-Prebuilt kernel ELFs for the architecture team's hardware sweeps. The model is
-fixed at config #16 (256 hidden, 6 layers, MLP 1024, 4k vocab, context 256),
-and only the hardware changes between runs.
+Every ELF here is the whole model, config #16 (256 hidden, 6 layers, 16
+heads, MLP 1024, 4k vocabulary, context 256, alternating global / local 32
+attention), running one decode step at position 200. `baseline.elf` is the
+W4A4KV4 firmware from `coral/small_kernels`; each other ELF changes one thing
+in it, or a few things at once where the name joins them with `+`. Compare
+each ELF's ROI cycles (mcycle) with the baseline's.
 
-## Why config #16
+Config #16 is the model inference picked (Dec 12): the sweep finalist, and
+about 2.9 MB of weights in int4 against #92's 3.7 MB. int4 has not been
+trained on #16 yet; that is the first training experiment.
 
-- **It is the inference team's pick.** #16 is the finalist of the model sweep,
-  and its quality is well ahead of #92's.
-- **Smaller than #92 once in int4.** #16 has 5.85M parameters against #92's
-  7.48M, so in int4 it is about 2.9 MB against #92's 3.7 MB. #92 only looked
-  smallest because it was the one small model measured in int4.
-- **Trade-offs.** int4 has not been tested on #16 yet, and int4 cost a lot of
-  quality on a similar narrow model, so its first training run checks that.
-  #16 also has 6 layers instead of 1, so a decode step runs six layers of
-  small linears plus a smaller lm_head (256 x 4096 instead of 512 x 8192).
+| ELF | Change against the baseline | ROI cycles |
+|---|---|---:|
+| `baseline.elf` | none: int4 weights, KV and activations; int4 unpacked on the vector unit | 4,940,839 |
+| `no_int4.elf` | no int4 support: int8 weights (2 KB chunks) and int8 KV cache | 4,994,202 |
+| `native_int4_lane.elf` | native int4 lane: packed int4 straight into the matrix engine, no unpack (timing model, below) | 3,615,361 |
+| `int8_kv_cache.elf` | no int4 KV: KV cache in int8 (2x PSRAM bytes, no unpack or repack) | 4,847,063 |
+| `no_matrix_engine.elf` | no matrix engine: every MAC on the vector unit | 4,896,731 |
+| `no_dma.elf` | no DMA: the core copies flash and PSRAM data with vector loads | 21,379,738 |
+| `no_matrix_engine+no_dma.elf` | both of the above | 21,144,031 |
+| `no_int4+no_matrix_engine.elf` | int8 weights and KV, MACs on the vector unit | 7,458,230 |
+| `native_int4_lane+int8_kv_cache.elf` | native int4 lane, int8 KV cache | 3,522,069 |
 
-## Files
+Cycles are from reef-perf b9dc6b6 with the run command below. Build flags are
+in `coral/tools/build_sweep.sh`; `coral/small_kernels/npu.hpp` explains each.
 
-`i8/` is W8A8KV8 (`coral/kernels`, KV cache in flash). `i4/` is
-W4A4KV4 (`coral/small_kernels`, packed int4 storage unpacked to int8 on the
-vector unit, KV cache in PSRAM at 0x24000000). So comparing KV8 with KV4 also
-moves the cache from flash to PSRAM.
+How the changes are modelled:
 
-| ELF | What it runs |
+- **Native int4 lane.** Zvt has no int4 mode, so this is a timing model: int4
+  bytes come from flash as in the baseline, the unpack is skipped, and the
+  matrix engine gets the packed bytes as int8 operands with half the vtmm
+  instructions of the unpacked path, as a lane doing two int4 k-steps per byte
+  would. The results are not numerically right.
+- **No matrix engine.** The vector unit does the same MACs: widening
+  multiply-adds over 64 lanes, int16 sums for int4 and int32 for int8, with the
+  four accumulators in the DTCM. Same vector unit as today, no extra lanes.
+- **No DMA.** Every transfer the DMA would make is a vector load and store
+  loop on the core, so it blocks until done.
+
+Changes that need no new ELF are reef-perf settings: run `baseline.elf` with
+them.
+
+| Setting | Values |
 |---|---|
-| `qkv`, `attn_out`, `fc1`, `fc2` | One linear for one decode token (layer 0) |
-| `lm_head` | 256 x 4096 head plus argmax |
-| `embed`, `layernorm` | Token + position embedding; one LayerNorm |
-| `attention_pos32_global` | Decode attention at position 32, global layer |
-| `attention_pos255_global` | Decode attention at position 255, global layer |
-| `attention_pos255_local` | Decode attention at position 255, local layer (32-token window in int4; the int8 kernels use a 256 window, so it matches global here) |
-| `decode_step_pos200` | The whole model, one decode token at position 200, for checking that the kernel sums add up |
+| Matrix engine size | `configs/matrix/` (`tree_8x8.yaml`, `os_systolic_16x16.yaml`, ...) |
+| LSU | `lsu_v3_slots` 1 and 2; `lsu_v3_bus_bytes` 16 and 32 |
+| Flash bandwidth | 1, 2, 4 B/cycle |
+| PSRAM (KV) bandwidth | `ext_ram_bytes_per_cycle` 0.25, 0.5, 1 |
+| Frontend width, scalar ROB | 1 or 2 instructions; current and larger ROB |
 
-The linears, `lm_head`, `embed` and `layernorm` do not depend on position.
-A decode step is about embed + 6 x (2 layernorm + qkv + attention + attn_out
-+ fc1 + fc2) + layernorm + lm_head, with even layers global and odd layers
-local. The 16-head split is an assumption, as in `small_kernels`.
+## Run command
 
-## Baseline results
-
-Every ELF runs to completion on reef-perf `yuvesh-kernel-integration` b9dc6b6
-with the fast config below. ROI cycles:
-
-| ELF | int8 | int4 |
-|---|---:|---:|
-| qkv | 146,081 | 125,133 |
-| attn_out | 55,197 | 47,848 |
-| fc1 | 205,909 | 183,795 |
-| fc2 | 174,601 | 148,492 |
-| lm_head | 618,765 | 560,820 |
-| embed | 907 | 1,304 |
-| layernorm | 19,917 | 20,114 |
-| attention_pos32_global | 37,103 | 45,772 |
-| attention_pos255_global | 183,964 | 236,201 |
-| attention_pos255_local | 183,966 | 59,404 |
-| **decode_step_pos200** | **5,434,968** | **4,940,831** |
-
-The int4 decode step is about the same as #92's (4,818,151 cycles in
-`small_kernels/README.md`, which this build reproduces exactly). Adding up the
-kernels, with attention at position 200 interpolated, comes within about 3%
-(int8) and 7% (int4) of the full decode step.
-
-## Running
-
-Same command as `small_kernels/README.md` (the "fast" config: flash
-2 B/cycle, PSRAM 1 B/cycle), changing one hardware parameter per run. `configs/matrix/` also has `tree_8x8.yaml`, `os_systolic_16x16.yaml` and `ws_systolic_16x16.yaml`, which may serve the array-size rows (not checked).
+From `reef-perf/`:
 
 ```
-reef_perf --elf coral/arch_sweep/i4/fc1.elf \
+build/bin/reef_perf --elf ../inference-engine/coral/arch_sweep/baseline.elf \
   -c configs/machines/m3.yaml -c configs/machines/m3_vme.yaml \
-  -c configs/matrix/coral_vme.yaml \
-  -c configs/memory/xspi_dtr.yaml -c configs/memory/psram_kv.yaml \
+  -c configs/matrix/coral_vme.yaml -c configs/memory/xspi_dtr.yaml \
+  -c configs/memory/psram_kv.yaml \
   -p top.memory.params.ext_ram_bytes_per_cycle 1 \
   -p top.memory.params.host_boot true --ext-mem-mb 160
 ```
@@ -79,8 +66,5 @@ reef_perf --elf coral/arch_sweep/i4/fc1.elf \
 ## Rebuilding
 
 ```
-coral/tools/build_sweep.sh arch
+CORAL_TOOLCHAIN=/path/to/toolchain coral/tools/build_sweep.sh arch
 ```
-
-Built with Coral's GCC (`coral/tools/setup_toolchain.sh`). The ELFs for other
-model configs are in `coral/model_sweep`.

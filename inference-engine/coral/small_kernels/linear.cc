@@ -1,5 +1,6 @@
 // Linear layer on the Zvt matrix unit, int4 weights streamed from flash by
-// DMA and unpacked into the B operand registers inside the MAC loop.
+// DMA and unpacked into the B operand registers inside the MAC loop. The
+// E2E_W8 and E2E_W4_NATIVE variants skip the unpack (npu.hpp).
 
 #include "common.hpp"
 
@@ -10,7 +11,7 @@ static void issue_weights(uint32_t weights, uint32_t in_dim, uint32_t chunks,
                           uint32_t index) {
     const uint32_t group = index / chunks;
     const uint32_t chunk = index % chunks;
-    dma(weights + group * (in_dim * 32 + 256) + chunk * kChunkBytes,
+    dma(weights + group * (in_dim * kGroupRowBytes + 256) + chunk * kChunkBytes,
         addr(dtcm.scratch.weights[index & 1]),
         kChunkBytes + (chunk == chunks - 1 ? 256 : 0));
 }
@@ -79,7 +80,15 @@ void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
         if (chunk == 0) {
             vtzero(true);
         }
+#if E2E_W8 // int8 rows, 4 k per step: 8 steps per chunk
+        config_int8(tokens);
+        mac4(act + chunk * kChunkRows * kBlockTokens, kBlockTokens, buf, 8);
+#elif E2E_W4_NATIVE // packed bytes straight to the engine: 4 steps per chunk
+        config_int8(tokens);
+        mac4(act + chunk * kChunkRows * kBlockTokens, kBlockTokens, buf, 4);
+#else
         mac4_i4(act + chunk * kChunkRows * kBlockTokens, buf, tokens);
+#endif
         if (chunk == chunks - 1) {
             const auto* bias = reinterpret_cast<const int32_t*>(buf + kChunkBytes);
             for (uint32_t acc = 0; acc < 4; ++acc) {
