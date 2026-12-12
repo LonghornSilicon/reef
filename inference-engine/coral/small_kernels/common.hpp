@@ -51,9 +51,6 @@ struct Dtcm {
         uint8_t weights[2][kChunkBytes + 256]; // packed chunks (+ bias trailer)
         Softmax softmax;
     } scratch;
-#if E2E_RANK
-    int8_t low_rank[kRank * kBlockTokens + kRowPad]; // V x, between V and U
-#endif
     int32_t act_sum[16];
     int32_t best_logit[16];
     int32_t best_index[16];

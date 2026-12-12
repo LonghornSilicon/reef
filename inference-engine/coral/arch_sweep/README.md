@@ -39,6 +39,23 @@ How the changes are modelled:
 - **No DMA.** Every transfer the DMA would make is a vector load and store
   loop on the core, so it blocks until done.
 
+## Where the baseline's decode step goes
+
+| Part | Cycles | Share |
+|---|---:|---:|
+| Layer linears (Q, K, V, out, fc1, fc2) | 3,218,376 | 65% |
+| of which fc1 + fc2 | 2,117,694 | 43% |
+| Attention (6 layers x 16 heads) | 849,483 | 17% |
+| lm_head | 604,150 | 12% |
+| LayerNorms | 267,416 | 5% |
+
+The LSU is busy 51% of the step, the flash link 34% and the matrix array 2%.
+Every weight byte costs about 1.33 cycles, most of it unpacking int4 on the
+vector unit, so the step is set by weight bytes plus a fixed cost per layer
+and head (about 9k cycles per head per layer for attention at position 200).
+
+## reef-perf settings
+
 Changes that need no new ELF are reef-perf settings: run `baseline.elf` with
 them.
 
@@ -66,5 +83,5 @@ build/bin/reef_perf --elf ../inference-engine/coral/arch_sweep/baseline.elf \
 ## Rebuilding
 
 ```
-CORAL_TOOLCHAIN=/path/to/toolchain coral/tools/build_sweep.sh arch
+CORAL_TOOLCHAIN=/path/to/toolchain coral/tools/build_sweep.sh
 ```

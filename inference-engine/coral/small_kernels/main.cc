@@ -45,43 +45,30 @@ Dtcm npu::dtcm;
 
 namespace {
 
-// A layer linear: one matrix, or with E2E_RANK x -> V x -> U (V x).
-void layer_linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
-                  const int8_t* act, uint32_t tokens, Mode mode, int8_t* out) {
-#if E2E_RANK
-    linear(weights, in_dim, kRank, act, tokens, kFeatureMajor, dtcm.low_rank);
-    linear(weights + linear_bytes(in_dim, kRank), kRank, out_dim, dtcm.low_rank,
-           tokens, mode, out);
-#else
-    linear(weights, in_dim, out_dim, act, tokens, mode, out);
-#endif
-}
-
 void layers(uint32_t tokens, uint32_t start_pos) {
     for (uint32_t layer = 0; layer < kNumLayers; ++layer) {
         const uint32_t base = kLayersBase + layer * kLayerBytes;
         layernorm(base + kNormOffset);
         mark(); // ln1
-        layer_linear(base + kQueryOffset, kHidden, kHidden, dtcm.normed, tokens,
-                     kFeatureMajor, dtcm.shared.attn.query);
-        layer_linear(base + kKeyOffset, kHidden, kHidden, dtcm.normed, tokens,
-                     kFeatureMajor, dtcm.shared.attn.key);
-        layer_linear(base + kValueOffset, kHidden, kHidden, dtcm.normed, tokens,
-                     kValueRows,
-                     reinterpret_cast<int8_t*>(dtcm.shared.attn.value));
+        linear(base + kQueryOffset, kHidden, kHidden, dtcm.normed, tokens,
+               kFeatureMajor, dtcm.shared.attn.query);
+        linear(base + kKeyOffset, kHidden, kHidden, dtcm.normed, tokens,
+               kFeatureMajor, dtcm.shared.attn.key);
+        linear(base + kValueOffset, kHidden, kHidden, dtcm.normed, tokens,
+               kValueRows, reinterpret_cast<int8_t*>(dtcm.shared.attn.value));
         mark(); // qkv
         attention(layer, tokens, start_pos);
         mark(); // attention
-        layer_linear(base + kOutOffset, kHidden, kHidden, dtcm.normed, tokens,
-                     kResidual, dtcm.residual);
+        linear(base + kOutOffset, kHidden, kHidden, dtcm.normed, tokens,
+               kResidual, dtcm.residual);
         mark(); // attn_out + residual
         layernorm(base + kNormOffset + 2 * kHidden);
         mark(); // ln2
-        layer_linear(base + kFc1Offset, kHidden, kMlpDim, dtcm.normed, tokens,
-                     kGelu, dtcm.shared.mlp);
+        linear(base + kFc1Offset, kHidden, kMlpDim, dtcm.normed, tokens, kGelu,
+               dtcm.shared.mlp);
         mark(); // fc1 + gelu
-        layer_linear(base + kFc2Offset, kMlpDim, kHidden, dtcm.shared.mlp,
-                     tokens, kResidual, dtcm.residual);
+        linear(base + kFc2Offset, kMlpDim, kHidden, dtcm.shared.mlp, tokens,
+               kResidual, dtcm.residual);
         mark(); // fc2 + residual
     }
 }

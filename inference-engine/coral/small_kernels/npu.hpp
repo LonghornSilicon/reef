@@ -47,14 +47,7 @@ namespace npu {
 #define E2E_LOCAL_WINDOW 32
 #endif
 
-#ifndef E2E_HEADS
-#define E2E_HEADS 16
-#endif
-#ifndef E2E_MLP
-#define E2E_MLP (4 * E2E_HIDDEN)
-#endif
-
-// ---- Sweep variants (coral/arch_sweep, coral/model_sweep) -----------------
+// ---- Sweep variants (coral/arch_sweep) ------------------------------------
 // Each flag changes one thing against the W4A4KV4 baseline; 0 or unset keeps
 // the baseline.
 //   E2E_W8         int8 weights (no int4 support): 2 KB chunks, no unpack
@@ -66,7 +59,6 @@ namespace npu {
 //                  unpack or repack
 //   E2E_NO_MATRIX  no matrix engine: every MAC on the vector unit
 //   E2E_NO_DMA     no DMA: the core copies with vector loads and stores
-//   E2E_RANK       low-rank layer linears, W = U V at this rank (0: off)
 #ifndef E2E_W8
 #define E2E_W8 0
 #endif
@@ -82,19 +74,16 @@ namespace npu {
 #ifndef E2E_NO_DMA
 #define E2E_NO_DMA 0
 #endif
-#ifndef E2E_RANK
-#define E2E_RANK 0
-#endif
 static_assert(!(E2E_W8 && E2E_W4_NATIVE), "pick one weight format");
 
 constexpr uint32_t kHidden = E2E_HIDDEN;           // features per token
-constexpr uint32_t kNumHeads = E2E_HEADS;          // head count: an assumption
+constexpr uint32_t kNumHeads = 16;                 // head count: an assumption
 constexpr uint32_t kHeadDim = kHidden / kNumHeads; // 32
 constexpr uint32_t kKvBlock = 16 * kHeadDim; // unpacked bytes: 16 positions
 constexpr uint32_t kKvPacked = kKvBlock / 2; // int4 bytes of one KV block
 // Bytes of one KV block in the PSRAM: packed int4, or int8 with E2E_KV8.
 constexpr uint32_t kKvBytes = E2E_KV8 ? kKvBlock : kKvPacked;
-constexpr uint32_t kMlpDim = E2E_MLP; // MLP inner features
+constexpr uint32_t kMlpDim = 4 * kHidden; // MLP inner features
 constexpr uint32_t kNumLayers = E2E_LAYERS;
 constexpr uint32_t kVocab = E2E_VOCAB;
 // Whole 64-column groups; the pad rows get a -inf bias.
@@ -130,32 +119,19 @@ constexpr uint32_t kChunkBytes = kChunkRows * kGroupRowBytes; // 1 KB packed
 constexpr uint32_t linear_bytes(uint32_t in_dim, uint32_t out_dim) {
     return out_dim / 64 * (in_dim * kGroupRowBytes + 256);
 }
-// A layer linear in flash: one [K x N] matrix, or with E2E_RANK the pair
-// V [K x r] then U [r x N].
-constexpr uint32_t kRank = E2E_RANK;
-static_assert(kRank % 64 == 0, "rank: whole 64-column groups");
-constexpr uint32_t layer_linear_bytes(uint32_t in_dim, uint32_t out_dim) {
-    return kRank ? linear_bytes(in_dim, kRank) + linear_bytes(kRank, out_dim)
-                 : linear_bytes(in_dim, out_dim);
-}
 constexpr uint32_t kRowBytes = kHidden / 2; // one packed embedding row
 constexpr uint32_t kFlashBase = 0x20000000;
 constexpr uint32_t kTokenEmbed = kFlashBase; // [V][H/2] packed rows
 constexpr uint32_t kPosEmbed = align64(kTokenEmbed + kVocab * kRowBytes);
 constexpr uint32_t kNormOffset = 0; // ln1, ln2: [H] gamma|beta each
 constexpr uint32_t kQueryOffset = 2 * kHidden;
-constexpr uint32_t kKeyOffset =
-    kQueryOffset + layer_linear_bytes(kHidden, kHidden);
-constexpr uint32_t kValueOffset =
-    kKeyOffset + layer_linear_bytes(kHidden, kHidden);
-constexpr uint32_t kOutOffset =
-    kValueOffset + layer_linear_bytes(kHidden, kHidden);
-constexpr uint32_t kFc1Offset =
-    kOutOffset + layer_linear_bytes(kHidden, kHidden);
-constexpr uint32_t kFc2Offset =
-    kFc1Offset + layer_linear_bytes(kHidden, kMlpDim);
+constexpr uint32_t kKeyOffset = kQueryOffset + linear_bytes(kHidden, kHidden);
+constexpr uint32_t kValueOffset = kKeyOffset + linear_bytes(kHidden, kHidden);
+constexpr uint32_t kOutOffset = kValueOffset + linear_bytes(kHidden, kHidden);
+constexpr uint32_t kFc1Offset = kOutOffset + linear_bytes(kHidden, kHidden);
+constexpr uint32_t kFc2Offset = kFc1Offset + linear_bytes(kHidden, kMlpDim);
 constexpr uint32_t kLayerBytes =
-    align64(kFc2Offset + layer_linear_bytes(kMlpDim, kHidden));
+    align64(kFc2Offset + linear_bytes(kMlpDim, kHidden));
 constexpr uint32_t kLayersBase = align64(kPosEmbed + kMaxPositions * kRowBytes);
 constexpr uint32_t kFinalNorm = kLayersBase + kNumLayers * kLayerBytes;
 constexpr uint32_t kLmHead = align64(kFinalNorm + kHidden); // [H x VP]
