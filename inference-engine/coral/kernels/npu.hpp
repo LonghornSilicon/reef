@@ -33,8 +33,12 @@ namespace npu {
 #define E2E_VOCAB 50257
 #endif
 
+#ifndef E2E_HEADS
+#define E2E_HEADS 16
+#endif
+
 constexpr uint32_t kHidden = E2E_HIDDEN;           // features per token
-constexpr uint32_t kNumHeads = 16;                 // every TinyStories config
+constexpr uint32_t kNumHeads = E2E_HEADS;          // every TinyStories config
 constexpr uint32_t kHeadDim = kHidden / kNumHeads; // 4 (1M) .. 48 (33M)
 constexpr uint32_t kKvBlock = 16 * kHeadDim; // bytes: 16 positions of K or V
 constexpr uint32_t kMlpDim = 4 * kHidden;    // MLP inner features

@@ -1,4 +1,4 @@
-# Sweep ELFs for config #16
+# Architecture sweep ELFs (config #16)
 
 Prebuilt kernel ELFs for the architecture team's hardware sweeps. The model is
 fixed at config #16 (256 hidden, 6 layers, MLP 1024, 4k vocab, context 256),
@@ -18,7 +18,7 @@ and only the hardware changes between runs.
 
 ## Files
 
-`elfs/i8/` is W8A8KV8 (`coral/kernels`, KV cache in flash). `elfs/i4/` is
+`i8/` is W8A8KV8 (`coral/kernels`, KV cache in flash). `i4/` is
 W4A4KV4 (`coral/small_kernels`, packed int4 storage unpacked to int8 on the
 vector unit, KV cache in PSRAM at 0x24000000). So comparing KV8 with KV4 also
 moves the cache from flash to PSRAM.
@@ -68,7 +68,7 @@ Same command as `small_kernels/README.md` (the "fast" config: flash
 2 B/cycle, PSRAM 1 B/cycle), changing one hardware parameter per run. `configs/matrix/` also has `tree_8x8.yaml`, `os_systolic_16x16.yaml` and `ws_systolic_16x16.yaml`, which may serve the array-size rows (not checked).
 
 ```
-reef_perf --elf coral/sweep/elfs/i4/fc1.elf \
+reef_perf --elf coral/arch_sweep/i4/fc1.elf \
   -c configs/machines/m3.yaml -c configs/machines/m3_vme.yaml \
   -c configs/matrix/coral_vme.yaml \
   -c configs/memory/xspi_dtr.yaml -c configs/memory/psram_kv.yaml \
@@ -79,8 +79,8 @@ reef_perf --elf coral/sweep/elfs/i4/fc1.elf \
 ## Rebuilding
 
 ```
-coral/tools/build_sweep.sh                    # config #16 into build/sweep
-SWEEP_SHAPE="" coral/tools/build_sweep.sh     # config #92 (512 hidden, 1 layer, 8k vocab)
+coral/tools/build_sweep.sh arch
 ```
 
-Built with Coral's GCC (`coral/tools/setup_toolchain.sh`).
+Built with Coral's GCC (`coral/tools/setup_toolchain.sh`). The ELFs for other
+model configs are in `coral/model_sweep`.

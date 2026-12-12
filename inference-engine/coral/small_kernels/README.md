@@ -19,7 +19,7 @@ layout and the arithmetic changed.
 | Model in flash | about 74.5 MB | 5.89 MB |
 | KV cache per position | 8 KB | 512 B (128 KB for all 256 positions) |
 
-The shape is set by `E2E_HIDDEN`, `E2E_LAYERS`, `E2E_VOCAB`,
+The shape is set by `E2E_HIDDEN`, `E2E_LAYERS`, `E2E_HEADS`, `E2E_VOCAB`,
 `E2E_MAX_CONTEXT` and `E2E_LOCAL_WINDOW` in `npu.hpp`. The defaults are
 config #92; config #16 (5.85M) builds with `-DE2E_HIDDEN=256 -DE2E_LAYERS=6
 -DE2E_VOCAB=4096`.

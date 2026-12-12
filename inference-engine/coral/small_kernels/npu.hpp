@@ -47,8 +47,12 @@ namespace npu {
 #define E2E_LOCAL_WINDOW 32
 #endif
 
+#ifndef E2E_HEADS
+#define E2E_HEADS 16
+#endif
+
 constexpr uint32_t kHidden = E2E_HIDDEN;           // features per token
-constexpr uint32_t kNumHeads = 16;                 // head count: an assumption
+constexpr uint32_t kNumHeads = E2E_HEADS;          // head count: an assumption
 constexpr uint32_t kHeadDim = kHidden / kNumHeads; // 32
 constexpr uint32_t kKvBlock = 16 * kHeadDim; // unpacked bytes: 16 positions
 constexpr uint32_t kKvPacked = kKvBlock / 2; // int4 bytes of one KV block
