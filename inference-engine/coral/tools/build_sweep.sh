@@ -5,8 +5,8 @@
 #
 #   coral/tools/build_sweep.sh arch    config #16 with one hardware change
 #                                      each (or a few at once)
-#   coral/tools/build_sweep.sh models  other model configs, low rank and
-#                                      early exit
+#   coral/tools/build_sweep.sh models  new model shapes (not yet trained),
+#                                      low rank and early exit
 #   coral/tools/build_sweep.sh         both
 #
 # Builds land in build/sweep/ and the ELFs are copied into the two folders.
@@ -52,16 +52,15 @@ fi
 
 if [[ $what == all || $what == models ]]; then
     rm -f coral/model_sweep/*.elf
-    # Rows of Richard's Nov 22 sweep table: hidden, layers, MLP, vocab. Head
-    # counts are not in the table: head dim 16 as in #16 (16 heads), except
-    # #92 (16 heads, head dim 32, as in PR 62).
+    # New model shapes, none of them in Richard's Nov 22 sweep table, all
+    # smaller than config #16 in int4, plus low rank and early exit on #16.
+    # Compare against coral/arch_sweep/baseline.elf (config #16 as is).
+    # Head dim 16 as in #16: 16 heads at 256 hidden, 12 at 192.
     models=(
-        "cfg16_256x6_4k    ${cfg16[*]}"
-        "cfg5_256x8_4k     -DE2E_HIDDEN=256 -DE2E_LAYERS=8 -DE2E_MLP=1024 -DE2E_VOCAB=4096 -DE2E_HEADS=16"
-        "cfg9_256x6_8k     -DE2E_HIDDEN=256 -DE2E_LAYERS=6 -DE2E_MLP=1024 -DE2E_VOCAB=8192 -DE2E_HEADS=16"
-        "cfg71_256x8_8k    -DE2E_HIDDEN=256 -DE2E_LAYERS=8 -DE2E_MLP=1024 -DE2E_VOCAB=8192 -DE2E_HEADS=16"
-        "cfg83_384x3_8k    -DE2E_HIDDEN=384 -DE2E_LAYERS=3 -DE2E_MLP=1536 -DE2E_VOCAB=8192 -DE2E_HEADS=24"
-        "cfg92_512x1_8k    -DE2E_HIDDEN=512 -DE2E_LAYERS=1 -DE2E_MLP=2048 -DE2E_VOCAB=8192 -DE2E_HEADS=16"
+        "256x6_mlp512      -DE2E_HIDDEN=256 -DE2E_LAYERS=6 -DE2E_MLP=512 -DE2E_VOCAB=4096 -DE2E_HEADS=16"
+        "256x8_mlp512      -DE2E_HIDDEN=256 -DE2E_LAYERS=8 -DE2E_MLP=512 -DE2E_VOCAB=4096 -DE2E_HEADS=16"
+        "192x8_mlp768      -DE2E_HIDDEN=192 -DE2E_LAYERS=8 -DE2E_MLP=768 -DE2E_VOCAB=4096 -DE2E_HEADS=12"
+        "256x6_vocab2k     -DE2E_HIDDEN=256 -DE2E_LAYERS=6 -DE2E_MLP=1024 -DE2E_VOCAB=2048 -DE2E_HEADS=16"
         "cfg16_lowrank64   ${cfg16[*]} -DE2E_RANK=64"
         "cfg16_exit3       ${cfg16[*]} -DE2E_EXIT_LAYER=3"
         "cfg16_exit4       ${cfg16[*]} -DE2E_EXIT_LAYER=4"

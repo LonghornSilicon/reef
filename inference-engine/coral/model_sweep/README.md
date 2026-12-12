@@ -1,27 +1,46 @@
-# Model sweep ELFs: other configs, low rank and early exit
+# Model sweep ELFs: new shapes, low rank and early exit
 
 Every ELF here is the whole model running one decode step at position 200 in
 W4A4KV4 (`coral/small_kernels`), so the cycles compare models on the same
-firmware. Shapes are rows of the Nov 22 model sweep table in #inference
-(hidden, layers, MLP, vocabulary; all context 256 with alternating global /
-local 32 attention). The table has no head counts: these use head dim 16, as
-#16 does with 16 heads, except #92, which keeps PR 62's 16 heads.
+firmware. Compare them against `coral/arch_sweep/baseline.elf`, which is
+config #16 (256 hidden, 6 layers, MLP 1024, 4k vocab) at 4,940,839 cycles.
 
-| ELF | Model | ROI cycles |
-|---|---|---:|
-| `cfg16_256x6_4k.elf` | #16: 256 hidden, 6 layers, MLP 1024, 4k vocab (the pick) | 4,940,839 |
-| `cfg5_256x8_4k.elf` | #5: 256 hidden, 8 layers, MLP 1024, 4k vocab | 6,379,075 |
-| `cfg9_256x6_8k.elf` | #9: #16's shape with an 8k vocab | 5,546,280 |
-| `cfg71_256x8_8k.elf` | #71: 256 hidden, 8 layers, MLP 1024, 8k vocab | 6,984,516 |
-| `cfg83_384x3_8k.elf` | #83: 384 hidden, 3 layers, MLP 1536, 8k vocab | 6,127,698 |
-| `cfg92_512x1_8k.elf` | #92: 512 hidden, 1 layer, MLP 2048, 8k vocab | 4,818,155 |
-| `cfg16_lowrank64.elf` | #16 with every layer linear low rank, W = U V at rank 64 | 3,446,222 |
-| `cfg16_exit3.elf` | #16, token exits after layer 3 | 3,248,148 |
-| `cfg16_exit4.elf` | #16, token exits after layer 4 | 3,761,874 |
-| `cfg16_exit3_not_taken.elf` | #16, exit head runs after layer 3 but the token goes on | 5,565,550 |
-| `cfg16_lowrank64+exit3.elf` | low rank 64 and exit after layer 3 | 2,414,136 |
+None of these models has been trained yet. Each shape is new (not a row of
+the Nov 22 model sweep table) and smaller than config #16 in int4. All use
+context 256 with alternating global / local 32 attention and head dim 16.
 
-#92 matches PR 62's 4,818,151 cycles for the same step.
+| ELF | Model | Weights in int4 | ROI cycles | vs #16 |
+|---|---|---:|---:|---:|
+| `256x6_mlp512.elf` | #16 with MLP 512 | 2.1 MB | 3,926,911 | -21% |
+| `256x8_mlp512.elf` | 8 layers, MLP 512 | 2.6 MB | 5,027,171 | +2% |
+| `192x8_mlp768.elf` | 192 hidden, 8 layers, 12 heads, MLP 768 | 2.2 MB | 4,165,692 | -16% |
+| `256x6_vocab2k.elf` | #16 with a 2k vocab | 2.6 MB | 4,638,658 | -6% |
+| `cfg16_lowrank64.elf` | #16 with every layer linear low rank, W = U V at rank 64 | 1.4 MB | 3,446,222 | -30% |
+| `cfg16_exit3.elf` | #16, token exits after layer 3 | 2.9 MB | 3,248,148 | -34% |
+| `cfg16_exit4.elf` | #16, token exits after layer 4 | 2.9 MB | 3,761,874 | -24% |
+| `cfg16_exit3_not_taken.elf` | #16, exit head runs after layer 3 but the token goes on | 2.9 MB | 5,565,550 | +13% |
+| `cfg16_lowrank64+exit3.elf` | low rank 64 and exit after layer 3 | 1.4 MB | 2,414,136 | -51% |
+
+Weights in int4 count the layer matrices and the tied embedding at half a byte
+per weight (#16 is 2.9 MB).
+
+## Where a decode step goes (config #16, position 200)
+
+| Part | Cycles | Share |
+|---|---:|---:|
+| Layer linears (Q, K, V, out, fc1, fc2) | 3,218,376 | 65% |
+| of which fc1 + fc2 | 2,117,694 | 43% |
+| Attention (6 layers x 16 heads) | 849,483 | 17% |
+| lm_head | 604,150 | 12% |
+| LayerNorms | 267,416 | 5% |
+
+The LSU is busy 51% of the step, the flash link 34% and the matrix array 2%.
+Every weight byte costs about 1.33 cycles, most of it unpacking int4 on the
+vector unit, so the step is set by weight bytes plus a fixed cost per layer and
+head (about 9k cycles per head per layer for attention at position 200). A
+smaller model only gets faster if it cuts weight bytes without adding layers
+or heads: `192x8_mlp768` has 25% fewer weights than #16 but is only 16%
+faster, because its 8 layers x 12 heads cost as much attention as #16.
 
 - **Low rank** (`E2E_RANK`): each layer linear (Q, K, V, out, fc1, fc2) is two
   matrices in flash, V [K x 64] then U [64 x N], with the 64-wide result in the
@@ -32,9 +51,6 @@ local 32 attention). The table has no head counts: these use head dim 16, as
   hidden state and writes them into its KV cache, so later tokens can attend
   to it. `exit3_not_taken` is the cost of checking without exiting; a real
   decode mixes the two by exit rate.
-
-Quality for low rank and early exit needs training (Part 2 of the plan); these
-ELFs give their speed.
 
 Run each ELF with the command in `coral/arch_sweep/README.md`. Rebuild with
 `CORAL_TOOLCHAIN=/path/to/toolchain coral/tools/build_sweep.sh models`.
