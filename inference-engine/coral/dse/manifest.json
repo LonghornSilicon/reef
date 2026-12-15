@@ -1,0 +1,164 @@
+{
+  "model": {
+    "name": "config #92 (architecture sweep row 92), W4A4KV4",
+    "hidden": 512,
+    "layers": 1,
+    "mlp": 2048,
+    "vocab_padded": 8192,
+    "heads": 16,
+    "head_dim": 32,
+    "context": 256,
+    "local_window": 32
+  },
+  "kernel_source": "coral/small_kernels",
+  "reef_perf": {
+    "commit": "b9dc6b6",
+    "configs": [
+      "configs/machines/m3.yaml",
+      "configs/machines/m3_vme.yaml",
+      "configs/matrix/coral_vme.yaml",
+      "configs/memory/xspi_dtr.yaml",
+      "configs/memory/psram_kv.yaml"
+    ],
+    "dse_configs": [
+      "configs/m3_target.yaml"
+    ],
+    "ext_mem_mb": 160
+  },
+  "list_defaults": {
+    "top.vector.params.vec_pool_counts": [
+      2,
+      2,
+      1,
+      1,
+      2,
+      1,
+      1
+    ],
+    "top.vector.params.vec_station_entries": [
+      8,
+      8,
+      4,
+      8,
+      4
+    ]
+  },
+  "workloads": {
+    "decode": {
+      "elf": "decode_p200.elf",
+      "desc": "one decode step at position 200 (200 positions already in the KV cache)",
+      "start_pos": 200,
+      "flags": [
+        "-DE2E_START_POS=200",
+        "-DE2E_NEW_TOKENS=1"
+      ]
+    },
+    "prefill": {
+      "elf": "prefill_16.elf",
+      "desc": "prefill of a 16-token prompt, then lm_head on the last token",
+      "prompt": 16,
+      "flags": [
+        "-DE2E_PROMPT=16",
+        "-DE2E_NEW_TOKENS=1"
+      ]
+    }
+  },
+  "variants": {
+    "baseline": {
+      "desc": "M3 as built: matrix array, 32 KB DTCM at 0x10000, prefill in 8-token blocks",
+      "matrix": "on",
+      "min_dtcm_kb": 32,
+      "block_tokens": 8,
+      "highmem": false,
+      "link": "coral/runtime/link.ld",
+      "flags": []
+    },
+    "dtcm64": {
+      "desc": "64 KB DTCM: prefill in 16-token blocks (the full 16 rows of a tile, weights read once per 16 tokens). Uses reef_perf --highmem (DTCM at 0x100000)",
+      "matrix": "on",
+      "min_dtcm_kb": 64,
+      "block_tokens": 16,
+      "highmem": true,
+      "link": "coral/dse/link_dtcm64.ld",
+      "flags": [
+        "-DE2E_BLOCK_TOKENS=16"
+      ]
+    }
+  },
+  "fixed": {
+    "flash_base": "0x20000000",
+    "psram_base": "0x24000000",
+    "vlen_bits": 128,
+    "note": "The ELFs hard-code the flash and PSRAM addresses and VLEN 128. Changing ext_ram_base, the memory map or VLEN needs new firmware."
+  },
+  "baselines": {
+    "baseline": {
+      "decode": {
+        "cycles": 4818151,
+        "kernels": {
+          "embed": 2570,
+          "ln1": 37823,
+          "qkv": 480922,
+          "attention": 385171,
+          "attn_out": 172887,
+          "ln2": 37598,
+          "fc1": 678937,
+          "fc2": 607718,
+          "ln_f": 37542,
+          "lm_head": 2376983
+        },
+        "elf_sha256": "1fee52c3bfe41123d6d80a6d549528c28b6162419f7f7cc596d1ad35063a2b74"
+      },
+      "prefill": {
+        "cycles": 6993947,
+        "kernels": {
+          "embed": 39912,
+          "ln1": 75666,
+          "qkv": 1032822,
+          "attention": 270318,
+          "attn_out": 364206,
+          "ln2": 75676,
+          "fc1": 1431348,
+          "fc2": 1289164,
+          "ln_f": 37852,
+          "lm_head": 2376983
+        },
+        "elf_sha256": "34eebdb96e9294e0ba5d98d16f262bb9f994f5eb77de949c9afad805bbbad827"
+      }
+    },
+    "dtcm64": {
+      "decode": {
+        "cycles": 4817684,
+        "kernels": {
+          "embed": 2794,
+          "ln1": 37598,
+          "qkv": 480580,
+          "attention": 388653,
+          "attn_out": 172835,
+          "ln2": 37449,
+          "fc1": 678876,
+          "fc2": 606898,
+          "ln_f": 37449,
+          "lm_head": 2374552
+        },
+        "elf_sha256": "33e0945c8d5b651ebcd0f645ff652d710afc3581b1c80d3294e9a81b0f3eafc3"
+      },
+      "prefill": {
+        "cycles": 4736085,
+        "kernels": {
+          "embed": 43665,
+          "ln1": 37608,
+          "qkv": 525029,
+          "attention": 138566,
+          "attn_out": 182051,
+          "ln2": 37613,
+          "fc1": 715613,
+          "fc2": 643762,
+          "ln_f": 37626,
+          "lm_head": 2374552
+        },
+        "elf_sha256": "cec972966a3f49414048b1b158a5890cbdbc48a4d36c17b502afa67302c265b0"
+      }
+    }
+  }
+}
