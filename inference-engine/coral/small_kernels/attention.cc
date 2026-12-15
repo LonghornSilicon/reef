@@ -7,18 +7,65 @@
 namespace npu {
 
 // ---- Attention ------------------------------------------------------------
-// One KV block for a single query token (decode). The score tile has one real
-// row, so one row read holds all 16 keys' scores: the softmax runs on that
-// one vector (reductions across keys), and P V comes back as rows too.
-// State uses lane 0 of row_max / row_sum; out_acc[dim] holds the output.
-static void attend_row(uint32_t head, uint32_t block, const uint8_t* key_block,
-                       const uint8_t* value_block, uint32_t query_pos,
+// The signed int4 values of a packed block, as int8: low and high nibbles.
+E2E_INLINE vint8m4_t low_i4(vint8m4_t packed, size_t vl) {
+    return __riscv_vsra_vx_i8m4(__riscv_vsll_vx_i8m4(packed, 4, vl), 4, vl);
+}
+E2E_INLINE vint8m4_t high_i4(vint8m4_t packed, size_t vl) {
+    return __riscv_vsra_vx_i8m4(packed, 4, vl);
+}
+// Byte j (0..3) of a little-endian word, as int8 / uint8.
+E2E_INLINE int8_t byte_i8(uint32_t word, uint32_t j) {
+    return static_cast<int8_t>(word >> (8 * j));
+}
+E2E_INLINE uint8_t byte_u8(uint32_t word, uint32_t j) {
+    return static_cast<uint8_t>(word >> (8 * j));
+}
+
+// One KV block for a single query token (decode), straight from the packed
+// block, on the vector unit. With one query row the matrix engine would use
+// one row of the array and need a register per k-step for each operand;
+// here each k-step is one widening multiply-add of a scalar and a vector.
+// - S = q K^T: packed K^T row i (16 keys) holds dims i (low nibble) and
+//   i + 16 (high); S[key] = sum_d q[d] K[d][key], accumulated in int16
+//   (|S| <= 32 x 8 x 8 = 2048), four partial sums.
+// - O += P V: packed V row p (32 dims) holds positions p (low) and p + 8
+//   (high); the A operand of the old vtmmu was the byte u = probs[key],
+//   unsigned, so the block's sum is sum_key u[key] V[key][dim], in int16
+//   (|sum| <= 16 x 255 x 8 = 32640).
+// Both are the integers the old vtmm produced, so everything after them is
+// unchanged. State uses lane 0 of row_max / row_sum; out_acc[dim] holds the
+// output; q_head holds the head's query (token 0) contiguously.
+static void attend_row(uint32_t block, const uint8_t* key_packed,
+                       const uint8_t* value_packed, uint32_t query_pos,
                        bool local) {
     Softmax& state = dtcm.scratch.softmax;
-    vtzero();
-    config_int8(1);
-    mac<true>(dtcm.shared.attn.query + head * kHeadDim * kBlockTokens,
-              kBlockTokens, key_block, 16, kHeadDim / 4); // S = q K^T
+    const auto* q_words = reinterpret_cast<const uint32_t*>(state.q_head);
+    vint16m2_t partial0 = __riscv_vmv_v_x_i16m2(0, 16);
+    vint16m2_t partial1 = partial0;
+    vint16m2_t partial2 = partial0;
+    vint16m2_t partial3 = partial0;
+    for (uint32_t row0 = 0; row0 < kHeadDim / 2; row0 += 4) {
+        // Packed rows row0..row0+3: dims row0.. (low), row0+16.. (high).
+        const vint8m4_t packed = __riscv_vreinterpret_v_u8m4_i8m4(
+            __riscv_vle8_v_u8m4(key_packed + row0 * 16, 64));
+        const vint8m4_t low = low_i4(packed, 64);
+        const vint8m4_t high = high_i4(packed, 64);
+        const uint32_t q_low = q_words[row0 / 4];
+        const uint32_t q_high = q_words[(row0 + 16) / 4];
+#define E2E_QK(j)                                                              \
+    partial##j = __riscv_vwmacc_vx_i16m2(                                      \
+        partial##j, byte_i8(q_low, j), __riscv_vget_v_i8m4_i8m1(low, j), 16);  \
+    partial##j = __riscv_vwmacc_vx_i16m2(                                      \
+        partial##j, byte_i8(q_high, j), __riscv_vget_v_i8m4_i8m1(high, j), 16);
+        E2E_QK(0) E2E_QK(1) E2E_QK(2) E2E_QK(3)
+#undef E2E_QK
+    }
+    const vint32m4_t raw = __riscv_vsext_vf2_i32m4(
+        __riscv_vadd_vv_i16m2(__riscv_vadd_vv_i16m2(partial0, partial1, 16),
+                              __riscv_vadd_vv_i16m2(partial2, partial3, 16),
+                              16),
+        16);
     // Key positions of this block's 16 lanes; visible: oldest <= key <= query.
     const vuint32m4_t key_pos =
         __riscv_vadd_vx_u32m4(__riscv_vid_v_u32m4(16), block * 16, 16);
@@ -28,7 +75,7 @@ static void attend_row(uint32_t head, uint32_t block, const uint8_t* key_block,
         __riscv_vmsleu_vx_u32m4_b8(key_pos, query_pos, 16),
         __riscv_vmsgeu_vx_u32m4_b8(key_pos, oldest, 16), 16);
     const vint32m4_t scores =
-        __riscv_vmerge_vvm_i32m4(splat(kNegInf), vtmv(0), valid, 16);
+        __riscv_vmerge_vvm_i32m4(splat(kNegInf), raw, valid, 16);
     const int32_t block_max =
         __riscv_vmv_x_s_i32m1_i32(__riscv_vredmax_vs_i32m4_i32m1(
             scores, __riscv_vmv_s_x_i32m1(kNegInf, 1), 16));
@@ -40,35 +87,49 @@ static void attend_row(uint32_t head, uint32_t block, const uint8_t* key_block,
     prob = __riscv_vmerge_vvm_i32m4(splat(0), prob, valid, 16);
     const int32_t prob_sum = __riscv_vmv_x_s_i32m1_i32(
         __riscv_vredsum_vs_i32m4_i32m1(prob, __riscv_vmv_s_x_i32m1(0, 1), 16));
-    // P as 16 contiguous bytes; the A operand reads it with stride 1, so row t
-    // starts at probs + t and its lane 0 is key t's probability.
+    // P as 16 bytes u[key] (prob - 128 as int8, read unsigned).
     __riscv_vse8_v_u8m1(state.probs,
                         __riscv_vreinterpret_v_i8m1_u8m1(
                             to_i8(__riscv_vsub_vx_i32m4(prob, 128, 16))),
                         16);
     state.row_max[0] = m_new;
     state.row_sum[0] = ((state.row_sum[0] * alpha) >> 8) + prob_sum;
-    for (uint32_t dim0 = 0; dim0 < kHeadDim; dim0 += 16) { // O += P V
-        vtzero();
-        config_int8(1);
-        mac<false>(state.probs, 1, value_block + dim0, kHeadDim, 4);
-        int32_t* acc = state.out_acc + dim0;
-        const vint32m4_t scaled = __riscv_vsra_vx_i32m4(
-            __riscv_vmul_vx_i32m4(__riscv_vle32_v_i32m4(acc, 16), alpha, 16), 8,
-            16);
-        __riscv_vse32_v_i32m4(acc, __riscv_vadd_vv_i32m4(scaled, vtmv(0), 16),
-                              16);
+    const auto* u_words = reinterpret_cast<const uint32_t*>(state.probs);
+    vint16m4_t pv0 = __riscv_vmv_v_x_i16m4(0, kHeadDim);
+    vint16m4_t pv1 = pv0;
+    for (uint32_t row0 = 0; row0 < 8; row0 += 2) {
+        // Packed rows row0, row0+1: positions row0.. (low), row0+8.. (high).
+        const vint8m4_t packed = __riscv_vreinterpret_v_u8m4_i8m4(
+            __riscv_vle8_v_u8m4(value_packed + row0 * kHeadDim, 2 * kHeadDim));
+        const vint8m4_t low = low_i4(packed, 2 * kHeadDim);
+        const vint8m4_t high = high_i4(packed, 2 * kHeadDim);
+        const uint32_t u_low = u_words[row0 / 4];
+        const uint32_t u_high = u_words[(row0 + 8) / 4];
+#define E2E_PV(j)                                                              \
+    pv##j = __riscv_vwmaccus_vx_i16m4(pv##j, byte_u8(u_low, row0 % 4 + j),    \
+                                      __riscv_vget_v_i8m4_i8m2(low, j),        \
+                                      kHeadDim);                               \
+    pv##j = __riscv_vwmaccus_vx_i16m4(pv##j, byte_u8(u_high, row0 % 4 + j),   \
+                                      __riscv_vget_v_i8m4_i8m2(high, j),       \
+                                      kHeadDim);
+        E2E_PV(0) E2E_PV(1)
+#undef E2E_PV
     }
+    const vint32m8_t block_out = __riscv_vsext_vf2_i32m8(
+        __riscv_vadd_vv_i16m4(pv0, pv1, kHeadDim), kHeadDim);
+    const vint32m8_t scaled = __riscv_vsra_vx_i32m8(
+        __riscv_vmul_vx_i32m8(__riscv_vle32_v_i32m8(state.out_acc, kHeadDim),
+                              alpha, kHeadDim),
+        8, kHeadDim);
+    __riscv_vse32_v_i32m8(state.out_acc,
+                          __riscv_vadd_vv_i32m8(scaled, block_out, kHeadDim),
+                          kHeadDim);
 }
 
 // One KV block (16 positions) for head h: online-softmax update of m, l, acc.
 static void attend_block(uint32_t head, uint32_t block,
                          const uint8_t* key_block, const uint8_t* value_block,
                          uint32_t tokens, uint32_t start_pos, bool local) {
-    if (tokens == 1) {
-        attend_row(head, block, key_block, value_block, start_pos, local);
-        return;
-    }
     Softmax& state = dtcm.scratch.softmax;
     vtzero();
     config_int8(tokens);
@@ -179,6 +240,14 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
             for (uint32_t j = 0; j < kHeadDim; ++j) {
                 __riscv_vse32_v_i32m4(state.out_acc + j * 16, splat(0), 16);
             }
+            if (tokens == 1) { // the head's query, contiguous (attend_row)
+                __riscv_vse8_v_i8m2(
+                    state.q_head,
+                    __riscv_vlse8_v_i8m2(dtcm.shared.attn.query +
+                                             head * kHeadDim * kBlockTokens,
+                                         kBlockTokens, kHeadDim),
+                    kHeadDim);
+            }
         }
         for (uint32_t block = start_block;
              block <= tail_block && block < start_block + kKvChunk; ++block) {
@@ -188,11 +257,15 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
                                     (block - start_block) * kKvPacked;
             int8_t* key_block = dtcm.shared.attn.key_block;
             uint8_t* value_block = dtcm.shared.attn.value_block;
-            unpack_i4(key_packed, key_block, kKvPacked);
-            unpack_i4(value_packed, reinterpret_cast<int8_t*>(value_block),
-                      kKvPacked);
-            if (block ==
-                tail_block) { // insert the new tokens at positions tail_col..
+            const bool tail = block == tail_block;
+            // Decode attends from the packed block; only the tail block is
+            // unpacked, to insert the new token.
+            if (tokens != 1 || tail) {
+                unpack_i4(key_packed, key_block, kKvPacked);
+                unpack_i4(value_packed, reinterpret_cast<int8_t*>(value_block),
+                          kKvPacked);
+            }
+            if (tail) { // insert the new tokens at positions tail_col..
                 for (uint32_t j = 0; j < kHeadDim; ++j) {
                     __riscv_vse8_v_i8m1(
                         key_block + j * 16 + tail_col,
@@ -211,12 +284,25 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
                         kHeadDim);
                 }
             }
-            attend_block(head, block, reinterpret_cast<uint8_t*>(key_block),
-                         value_block, tokens, start_pos, local);
-            if (block == tail_block) { // repack the newest block, write back
-                pack_i4(key_block, key_packed, kKvPacked);
-                pack_i4(reinterpret_cast<const int8_t*>(value_block),
-                        value_packed, kKvPacked);
+            if (tokens == 1) {
+                // Repack the tail block first and attend from it: pack and
+                // unpack are exact inverses on int4 values.
+                if (tail) {
+                    pack_i4(key_block, key_packed, kKvPacked);
+                    pack_i4(reinterpret_cast<const int8_t*>(value_block),
+                            value_packed, kKvPacked);
+                }
+                attend_row(block, key_packed, value_packed, start_pos, local);
+            } else {
+                attend_block(head, block, reinterpret_cast<uint8_t*>(key_block),
+                             value_block, tokens, start_pos, local);
+                if (tail) {
+                    pack_i4(key_block, key_packed, kKvPacked);
+                    pack_i4(reinterpret_cast<const int8_t*>(value_block),
+                            value_packed, kKvPacked);
+                }
+            }
+            if (tail) { // write the newest block back
                 const uint32_t offset = (head * kKvBlocks + block) * kKvPacked;
                 dma(addr(key_packed), key_base + offset, kKvPacked);
                 dma(addr(value_packed), value_base + offset, kKvPacked);

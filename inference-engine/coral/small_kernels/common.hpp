@@ -33,6 +33,7 @@ struct Softmax {
     int32_t out_acc[kHeadDim * 16]; // [dim][token]
     int32_t row_max[16];
     int32_t row_sum[16];
+    int8_t q_head[kHeadDim]; // decode: one head's query, contiguous
 };
 struct Dtcm {
     int8_t residual[kHidden * kBlockTokens + kRowPad]; // residual stream
