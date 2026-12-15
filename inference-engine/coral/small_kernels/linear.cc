@@ -52,6 +52,30 @@ static void epilogue(Mode mode, uint32_t col_block, uint32_t tile_sel,
         }
         return;
     }
+    if (tokens == 1) { // decode: row 0 holds all 16 features of the token
+        // Features col_block*16 + j, j = 0..15, are rows kBlockTokens bytes
+        // apart in out; token 0 is column 0. Lane j computes what the loop
+        // below computes for lane 0 of feature j.
+        int8_t* out_col = out + col_block * 16 * kBlockTokens;
+        vint32m4_t value = __riscv_vsra_vx_i32m4(
+            __riscv_vadd_vv_i32m4(read_sum(tile_sel),
+                                  __riscv_vle32_v_i32m4(bias, 16), 16),
+            kRequantShift, 16);
+        if (mode == kResidual) {
+            value = __riscv_vadd_vv_i32m4(
+                value,
+                __riscv_vsext_vf4_i32m4(
+                    __riscv_vlse8_v_i8m1(out_col, kBlockTokens, 16), 16),
+                16);
+        }
+        vint8m1_t result = to_i4(value);
+        if (mode == kGelu) {
+            result = __riscv_vluxei8_v_i8m1(
+                dtcm.gelu_table, __riscv_vreinterpret_v_i8m1_u8m1(result), 16);
+        }
+        __riscv_vsse8_v_i8m1(out_col, kBlockTokens, result, 16);
+        return;
+    }
     for (uint32_t j = 0; j < 16; ++j) { // feature col_block*16+j over tokens
         int8_t* out_row = out + (col_block * 16 + j) * kBlockTokens;
         vint32m4_t value = __riscv_vsra_vx_i32m4(
