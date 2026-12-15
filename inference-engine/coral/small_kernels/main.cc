@@ -48,7 +48,7 @@ namespace {
 void layers(uint32_t tokens, uint32_t start_pos) {
     for (uint32_t layer = 0; layer < kNumLayers; ++layer) {
         const uint32_t base = kLayersBase + layer * kLayerBytes;
-        layernorm(base + kNormOffset);
+        layernorm(base + kNormOffset, tokens);
         mark(); // ln1
         linear(base + kQueryOffset, kHidden, kHidden, dtcm.normed, tokens,
                kFeatureMajor, dtcm.shared.attn.query);
@@ -62,7 +62,7 @@ void layers(uint32_t tokens, uint32_t start_pos) {
         linear(base + kOutOffset, kHidden, kHidden, dtcm.normed, tokens,
                kResidual, dtcm.residual);
         mark(); // attn_out + residual
-        layernorm(base + kNormOffset + 2 * kHidden);
+        layernorm(base + kNormOffset + 2 * kHidden, tokens);
         mark(); // ln2
         linear(base + kFc1Offset, kHidden, kMlpDim, dtcm.normed, tokens, kGelu,
                dtcm.shared.mlp);
@@ -73,11 +73,11 @@ void layers(uint32_t tokens, uint32_t start_pos) {
     }
 }
 
-// ln_f, then lm_head on token column token_col.
-uint32_t next_token(uint32_t token_col) {
-    layernorm(kFinalNorm);
+// ln_f on the block's tokens, then lm_head on its last token.
+uint32_t next_token(uint32_t tokens) {
+    layernorm(kFinalNorm, tokens);
     mark(); // ln_f
-    const uint32_t token = lm_head(token_col);
+    const uint32_t token = lm_head(tokens - 1);
     mark(); // lm_head
     return token;
 }
@@ -100,7 +100,7 @@ int main() {
             mark(); // embedding
             layers(tokens, start_pos);
         }
-        next = next_token(tokens - 1);
+        next = next_token(tokens);
     }
     for (uint32_t step = 0; step < box.new_tokens; ++step) {
         const uint32_t pos = prompt + step;
@@ -109,7 +109,7 @@ int main() {
             embed(&next, 1, pos);
             mark(); // embedding
             layers(1, pos);
-            next = next_token(0);
+            next = next_token(1);
         }
     }
     box.status = 1;
