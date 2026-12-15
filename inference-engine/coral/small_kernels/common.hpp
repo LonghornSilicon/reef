@@ -107,8 +107,9 @@ E2E_INLINE void init_tables() {
 // ---- Kernels (one file each) ----------------------------------------------
 // embed.cc: token + position embeddings of `tokens` ids into dtcm.residual.
 void embed(const uint32_t* ids, uint32_t tokens, uint32_t start_pos);
-// layernorm.cc: dtcm.residual -> dtcm.normed, gamma/beta from flash at params.
-void layernorm(uint32_t params);
+// layernorm.cc: dtcm.residual -> dtcm.normed for `tokens` token columns,
+// gamma/beta from flash at params.
+void layernorm(uint32_t params, uint32_t tokens);
 // linear.cc: out = act[in_dim][kBlockTokens] x W[in_dim x out_dim], int4
 // weights from flash. in_dim % 32 == 0.
 void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,

@@ -37,7 +37,7 @@ int main() {
     static const uint32_t ids[kBlockTokens] = {};
     embed(ids, kTokens, kPos);
 #elif defined(KERNEL_LAYERNORM)
-    layernorm(kLayer + kNormOffset);
+    layernorm(kLayer + kNormOffset, kTokens);
 #elif defined(KERNEL_QKV)
     linear(kLayer + kQueryOffset, kHidden, kHidden, dtcm.normed, kTokens,
            kFeatureMajor, dtcm.shared.attn.query);

@@ -20,8 +20,65 @@ static uint32_t isqrt(uint32_t value) {
     return root;
 }
 
+// ---- LayerNorm, one token (decode): vectorized over features -------------
+// Column 0 of the residual (rows kBlockTokens bytes apart) in blocks of 32
+// features. The same integer arithmetic as the token-vectorized loop below,
+// for lane 0: exact sums (|sum| <= 512 x 8 fits int16, sum of squares <=
+// 512 x 64 fits int32), the same divisions, and per feature the same int32
+// products, rounding, beta and clamp.
+static void layernorm_one(uint32_t params) {
+    dma(params, addr(dtcm.scratch.weights[0]), kHidden);
+    constexpr size_t kBlock = 32;
+    vint16m1_t sum16 = __riscv_vmv_s_x_i16m1(0, 1);
+    vint32m1_t sum_sq32 = __riscv_vmv_s_x_i32m1(0, 1);
+    for (uint32_t f0 = 0; f0 < kHidden; f0 += kBlock) {
+        const vint8m2_t x = __riscv_vlse8_v_i8m2(
+            dtcm.residual + f0 * kBlockTokens, kBlockTokens, kBlock);
+        sum16 = __riscv_vwredsum_vs_i8m2_i16m1(x, sum16, kBlock);
+        sum_sq32 = __riscv_vwredsum_vs_i16m4_i32m1(
+            __riscv_vwmul_vv_i16m4(x, x, kBlock), sum_sq32, kBlock);
+    }
+    const int32_t sum = __riscv_vmv_x_s_i16m1_i16(sum16);
+    const int32_t sum_sq = __riscv_vmv_x_s_i32m1_i32(sum_sq32);
+    const int32_t mean = sum / static_cast<int32_t>(kHidden);
+    const int32_t var = sum_sq / static_cast<int32_t>(kHidden) - mean * mean;
+    const auto rstd = static_cast<int32_t>(
+        isqrt((1U << 30) / static_cast<uint32_t>(var + 1)));
+    dma_wait();
+    unpack_i4(dtcm.scratch.weights[0], dtcm.shared.norm_params, kHidden);
+    for (uint32_t f0 = 0; f0 < kHidden; f0 += kBlock) {
+        const vint32m8_t centered = __riscv_vsub_vx_i32m8(
+            __riscv_vsext_vf4_i32m8(
+                __riscv_vlse8_v_i8m2(dtcm.residual + f0 * kBlockTokens,
+                                     kBlockTokens, kBlock),
+                kBlock),
+            mean, kBlock);
+        const vint32m8_t gamma = __riscv_vsext_vf4_i32m8(
+            __riscv_vle8_v_i8m2(dtcm.shared.norm_params + f0, kBlock), kBlock);
+        const vint32m8_t beta = __riscv_vsext_vf4_i32m8(
+            __riscv_vle8_v_i8m2(dtcm.shared.norm_params + kHidden + f0, kBlock),
+            kBlock);
+        vint32m8_t out = __riscv_vmul_vx_i32m8(
+            __riscv_vmul_vv_i32m8(centered, gamma, kBlock), rstd, kBlock);
+        out = __riscv_vsra_vx_i32m8(__riscv_vadd_vx_i32m8(out, 1 << 14, kBlock),
+                                    15, kBlock);
+        out = __riscv_vadd_vv_i32m8(out, beta, kBlock);
+        out = __riscv_vmin_vx_i32m8(__riscv_vmax_vx_i32m8(out, -8, kBlock), 7,
+                                    kBlock);
+        __riscv_vsse8_v_i8m2(
+            dtcm.normed + f0 * kBlockTokens, kBlockTokens,
+            __riscv_vncvt_x_x_w_i8m2(__riscv_vncvt_x_x_w_i16m4(out, kBlock),
+                                     kBlock),
+            kBlock);
+    }
+}
+
 // ---- LayerNorm over features, vectorized over tokens: x -> nrm -----------
-void layernorm(uint32_t params) {
+void layernorm(uint32_t params, uint32_t tokens) {
+    if (tokens == 1) {
+        layernorm_one(params);
+        return;
+    }
     dma(params, addr(dtcm.scratch.weights[0]), kHidden);
     vint32m4_t sum = splat(0);
     vint32m4_t sum_sq = splat(0);
