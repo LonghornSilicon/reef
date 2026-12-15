@@ -239,62 +239,109 @@ E2E_INLINE void mac(const void* a_rows, uint32_t a_stride, const void* b_rows,
                    "memory");
 }
 
-// int4 weights: 8 steps (32 weight rows) of one packed 1 KB chunk, tile_rows
-// tokens. Packed row p (64 B) holds weight rows p (low nibbles) and p + 16
-// (high). For each set of 4 packed rows: 4 m4 loads, A rows r..r+3 and 4
-// vtmm on the sign-extended low nibbles, then A rows r+16..r+19 and 4 vtmm on
-// the high nibbles. The unpack goes register to register into the B operands.
-// A rows are kBlockTokens bytes apart.
+// int4 weights: one packed 1 KB chunk (32 weight rows) into the four int32
+// accumulators mt0, mt4, mt8, mt12 (64 columns), tile_rows tokens. Packed row
+// p (64 B) holds weight rows p (low nibbles) and p + 16 (high).
+//
+// The accumulators receive 16 x the product: the low nibble is unpacked as
+// x << 4 and the high nibble as x & 0xF0, which as int8 are exactly 16 x the
+// signed nibble ([-128, 112]): one instruction each, no dependent pair. The
+// caller shifts the sums right by kWeightShift (exact: every sum is a
+// multiple of 16, and 16 x the largest sum, 2048 x 8 x 8, fits int32).
+//
+// The chunk runs in 8 stages s of two packed rows, r = 2s and r + 1, and four
+// vtmm (Zvt int8 reads operand registers base, base + 2, base + 4, base + 6):
+// - P: rows r and r + 1 in 32 B halves, v0/v2 = row r, columns 0-31/32-63,
+//   v4/v6 = row r + 1 (each an m2 pair, one register per 16 columns).
+// - B: one m2 shift and one m2 and per half write weight rows r, r + 1,
+//   r + 16, r + 17 (low r, low r + 1, high r, high r + 1) into v16, v18, v20,
+//   v22 (columns 0-31) and v24, v26, v28, v30 (columns 32-63). Bases v16,
+//   v17, v24, v25 are the 16-column groups of the four accumulators.
+// - A: lanes 0..tile_rows-1 of a register loaded at activation row j are
+//   row j (rows kBlockTokens = 8 or 16 bytes apart). Stage s uses base v8 + (s & 1), loaded with rows r,
+//   r + 1, r + 16, r + 17 into v8 + h, v10 + h, v12 + h, v14 + h, h = s & 1.
+// Within a stage the k order differs from the packed order; integer sums
+// are exact, so the result does not depend on it.
+//
+// Scheduling (the LSU is the bound; the core retires in order from an
+// 8-entry buffer, and a vtmm holds its entry ~17 cycles): each half-row of
+// the next stage is loaded right after the unpack that frees its registers,
+// and the A rows of stage s + 2 right after the MACs of stage s (they use the
+// same registers), with m1 loads in the configuration the MACs set.
+constexpr uint32_t kWeightShift = 4;
+static_assert(kBlockTokens == 8 || kBlockTokens == 16,
+              "mac4_i4: activation rows 8 or 16 bytes apart");
+#define E2E_STR_(x) #x
+#define E2E_STR(x) E2E_STR_(x)
 E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
                         uint32_t tile_rows) {
-    const int8_t* a_high = a_rows + 16 * kBlockTokens;
-    uint32_t sets = 4;
+    const void* address;
+// Half c (columns 32c..32c+31) of packed row 2s + i into vd (m2).
+#define E2E_LOAD_P(s, i, c, vd)                                                \
+    "addi %[t], %[p], (2*" #s "+" #i ")*64+" #c "*32\n\t"                      \
+    "vle8.v " #vd ", (%[t])\n\t"
+// A rows 2s, 2s + 1, 2s + 16, 2s + 17 of stage s into v8 + h, v10 + h,
+// v12 + h, v14 + h (h = s & 1): m1 loads, vl = 16.
+#define E2E_LOAD_A(s, va, vb, vc, vd)                                          \
+    "addi %[t], %[a], (2*" #s ")*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #va ", (%[t])\n\t"              \
+    "addi %[t], %[a], (2*" #s "+1)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vb ", (%[t])\n\t"            \
+    "addi %[t], %[a], (2*" #s "+16)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vc ", (%[t])\n\t"           \
+    "addi %[t], %[a], (2*" #s "+17)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vd ", (%[t])\n\t"
+#define E2E_LOAD_A0(s) E2E_LOAD_A(s, v8, v10, v12, v14)
+#define E2E_LOAD_A1(s) E2E_LOAD_A(s, v9, v11, v13, v15)
+// B rows from one half-row: low nibbles (x << 4), high nibbles (x & 0xF0).
+#define E2E_UNPACK(vs, lo, hi)                                                 \
+    "vsll.vi " #lo ", " #vs ", 4\n\tvand.vi " #hi ", " #vs ", -16\n\t"
+// Stage s: unpack its four half-rows, loading stage s + 1's into the
+// registers each one frees.
+#define E2E_UNPACK_NEXT(s)                                                     \
+    "vsetvli x0, %[c32], e8, m2, ta, ma\n\t"                                   \
+    E2E_UNPACK(v0, v16, v20) E2E_LOAD_P(s, 0, 0, v0)                           \
+    E2E_UNPACK(v2, v24, v28) E2E_LOAD_P(s, 0, 1, v2)                           \
+    E2E_UNPACK(v4, v18, v22) E2E_LOAD_P(s, 1, 0, v4)                           \
+    E2E_UNPACK(v6, v26, v30) E2E_LOAD_P(s, 1, 1, v6)
+#define E2E_UNPACK_LAST                                                        \
+    "vsetvli x0, %[c32], e8, m2, ta, ma\n\t"                                   \
+    E2E_UNPACK(v0, v16, v20) E2E_UNPACK(v2, v24, v28)                          \
+    E2E_UNPACK(v4, v18, v22) E2E_UNPACK(v6, v26, v30)
+// The four MACs of a stage, A from base a (msetmtype + msettn: int8, tm
+// rows, vl = 16; any vset* clears mtype).
+#define E2E_MAC(a)                                                             \
+    ".insn r 0x57, 7, 0x42, x0, %[mtype], x0\n\t"                              \
+    ".insn r 0x57, 7, 0x44, x0, %[c16], x0\n\t"                                \
+    ".insn r 0x77, 0, 0x79, x1, x16, " #a "\n\t"                               \
+    ".insn r 0x77, 0, 0x79, x9, x17, " #a "\n\t"                               \
+    ".insn r 0x77, 0, 0x79, x17, x24, " #a "\n\t"                              \
+    ".insn r 0x77, 0, 0x79, x25, x25, " #a "\n\t"
     asm volatile(
-        "1:\n\t"
-        "vsetvli x0, %4, e8, m4, ta, ma\n\t"
-        "vle8.v v24, (%1)\n\taddi %1, %1, 64\n\t"
-        "vle8.v v28, (%1)\n\taddi %1, %1, 64\n\t"
-        "vle8.v v0, (%1)\n\taddi %1, %1, 64\n\t"
-        "vle8.v v4, (%1)\n\taddi %1, %1, 64\n\t"
-        "vsetivli x0, 16, e8, m1, ta, ma\n\t"
-        ".insn r 0x57, 7, 0x42, x0, %5, x0\n\t" // msetmtype int8, tm rows
-        ".insn r 0x57, 7, 0x44, x0, %6, x0\n\t" // msettn 16
-        "vle8.v v8, (%0)\n\tadd %0, %0, %7\n\t"
-        "vle8.v v10, (%0)\n\tadd %0, %0, %7\n\t"
-        "vle8.v v12, (%0)\n\tadd %0, %0, %7\n\t"
-        "vle8.v v14, (%0)\n\tadd %0, %0, %7\n\t"
-#define E2E_LOW(s0, s1, s2, s3, rd)                                            \
-    "vsll.vi v16, " s0 ", 4\n\tvsra.vi v16, v16, 4\n\t"                        \
-    "vsll.vi v18, " s1 ", 4\n\tvsra.vi v18, v18, 4\n\t"                        \
-    "vsll.vi v20, " s2 ", 4\n\tvsra.vi v20, v20, 4\n\t"                        \
-    "vsll.vi v22, " s3 ", 4\n\tvsra.vi v22, v22, 4\n\t"                        \
-    ".insn r 0x77, 0, 0x79, " #rd ", x16, x8\n\t"
-#define E2E_HIGH(s0, s1, s2, s3, rd)                                           \
-    "vsra.vi v16, " s0 ", 4\n\tvsra.vi v18, " s1 ", 4\n\t"                     \
-    "vsra.vi v20, " s2 ", 4\n\tvsra.vi v22, " s3 ", 4\n\t"                     \
-    ".insn r 0x77, 0, 0x79, " #rd ", x16, x8\n\t"
-        E2E_LOW("v24", "v28", "v0", "v4", x1)
-        E2E_LOW("v25", "v29", "v1", "v5", x9)
-        E2E_LOW("v26", "v30", "v2", "v6", x17)
-        E2E_LOW("v27", "v31", "v3", "v7", x25)
-        "vle8.v v8, (%3)\n\tadd %3, %3, %7\n\t"
-        "vle8.v v10, (%3)\n\tadd %3, %3, %7\n\t"
-        "vle8.v v12, (%3)\n\tadd %3, %3, %7\n\t"
-        "vle8.v v14, (%3)\n\tadd %3, %3, %7\n\t"
-        E2E_HIGH("v24", "v28", "v0", "v4", x1)
-        E2E_HIGH("v25", "v29", "v1", "v5", x9)
-        E2E_HIGH("v26", "v30", "v2", "v6", x17)
-        E2E_HIGH("v27", "v31", "v3", "v7", x25)
-        "addi %2, %2, -1\n\t"
-        "bnez %2, 1b"
-#undef E2E_LOW
-#undef E2E_HIGH
-        : "+r"(a_rows), "+r"(packed), "+r"(sets), "+r"(a_high)
-        : "r"(64), "r"((tile_rows << 10) | (4U << 5) | 3U), "r"(16),
-          "r"(kBlockTokens)
-        : "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v10", "v12",
-          "v14", "v16", "v18", "v20", "v22", "v24", "v25", "v26", "v27", "v28",
+        "vsetvli x0, %[c32], e8, m2, ta, ma\n\t"
+        E2E_LOAD_P(0, 0, 0, v0) E2E_LOAD_P(0, 0, 1, v2)
+        E2E_LOAD_P(0, 1, 0, v4) E2E_LOAD_P(0, 1, 1, v6)
+        "vsetvli x0, %[c16], e8, m1, ta, ma\n\t"
+        E2E_LOAD_A0(0) E2E_LOAD_A1(1)
+        E2E_UNPACK_NEXT(1) E2E_MAC(x8) E2E_LOAD_A0(2)
+        E2E_UNPACK_NEXT(2) E2E_MAC(x9) E2E_LOAD_A1(3)
+        E2E_UNPACK_NEXT(3) E2E_MAC(x8) E2E_LOAD_A0(4)
+        E2E_UNPACK_NEXT(4) E2E_MAC(x9) E2E_LOAD_A1(5)
+        E2E_UNPACK_NEXT(5) E2E_MAC(x8) E2E_LOAD_A0(6)
+        E2E_UNPACK_NEXT(6) E2E_MAC(x9) E2E_LOAD_A1(7)
+        E2E_UNPACK_NEXT(7) E2E_MAC(x8)
+        E2E_UNPACK_LAST E2E_MAC(x9)
+        : [t] "=&r"(address)
+        : [a] "r"(a_rows), [p] "r"(packed), [c32] "r"(32), [c16] "r"(16),
+          [mtype] "r"((tile_rows << 10) | (4U << 5) | 3U)
+        : "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10",
+          "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19",
+          "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28",
           "v29", "v30", "v31", "vl", "vtype", "memory");
+#undef E2E_LOAD_P
+#undef E2E_LOAD_A
+#undef E2E_LOAD_A0
+#undef E2E_LOAD_A1
+#undef E2E_UNPACK
+#undef E2E_UNPACK_NEXT
+#undef E2E_UNPACK_LAST
+#undef E2E_MAC
 }
 
 // Unpacks n packed bytes (n % 16 == 0) into 2n int8: out[0, n) from the low

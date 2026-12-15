@@ -33,6 +33,7 @@ struct Softmax {
     int32_t out_acc[kHeadDim * 16]; // [dim][token]
     int32_t row_max[16];
     int32_t row_sum[16];
+    int8_t q_head[kHeadDim]; // decode: one head's query, contiguous
 };
 struct Dtcm {
     int8_t residual[kHidden * kBlockTokens + kRowPad]; // residual stream
@@ -106,8 +107,9 @@ E2E_INLINE void init_tables() {
 // ---- Kernels (one file each) ----------------------------------------------
 // embed.cc: token + position embeddings of `tokens` ids into dtcm.residual.
 void embed(const uint32_t* ids, uint32_t tokens, uint32_t start_pos);
-// layernorm.cc: dtcm.residual -> dtcm.normed, gamma/beta from flash at params.
-void layernorm(uint32_t params);
+// layernorm.cc: dtcm.residual -> dtcm.normed for `tokens` token columns,
+// gamma/beta from flash at params.
+void layernorm(uint32_t params, uint32_t tokens);
 // linear.cc: out = act[in_dim][kBlockTokens] x W[in_dim x out_dim], int4
 // weights from flash. in_dim % 32 == 0.
 void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
@@ -115,7 +117,7 @@ void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
 // attention.cc: one layer's attention, Q/K/V staged in dtcm.shared.attn,
 // output into dtcm.normed; reads and extends that layer's KV cache.
 void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos);
-// lm_head.cc: tied lm_head on column token_col of dtcm.normed; argmax token.
+// lm_head.cc: untied lm_head on column token_col of dtcm.normed; argmax token.
 uint32_t lm_head(uint32_t token_col);
 
 } // namespace npu
