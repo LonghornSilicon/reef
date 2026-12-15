@@ -1,4 +1,5 @@
-// lm_head over the padded 4k vocabulary (int4), greedy argmax.
+// lm_head: the separate (untied) 512 x 8192 int4 output matrix over the
+// padded vocabulary, as a linear with a running argmax; greedy token.
 
 #include "common.hpp"
 

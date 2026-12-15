@@ -1,6 +1,8 @@
-// Block flash attention over the int4 KV cache in flash. Each 16-position
-// block is DMA'd packed, unpacked once into dtcm.shared.attn.key_block and
-// value_block, and the newest block is repacked before it is written back.
+// Block flash attention over the int4 KV cache in PSRAM. Each 16-position
+// block is DMA'd packed. Prefill unpacks it into dtcm.shared.attn.key_block
+// and value_block for the matrix engine; decode (one query) works on the
+// packed block in registers and unpacks only the newest block, to insert
+// the new token. The newest block is repacked and written back.
 
 #include "common.hpp"
 

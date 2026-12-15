@@ -117,7 +117,7 @@ void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
 // attention.cc: one layer's attention, Q/K/V staged in dtcm.shared.attn,
 // output into dtcm.normed; reads and extends that layer's KV cache.
 void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos);
-// lm_head.cc: tied lm_head on column token_col of dtcm.normed; argmax token.
+// lm_head.cc: untied lm_head on column token_col of dtcm.normed; argmax token.
 uint32_t lm_head(uint32_t token_col);
 
 } // namespace npu
