@@ -94,70 +94,70 @@
   "baselines": {
     "baseline": {
       "decode": {
-        "cycles": 4818151,
+        "cycles": 2685318,
         "kernels": {
-          "embed": 2570,
-          "ln1": 37823,
-          "qkv": 480922,
-          "attention": 385171,
-          "attn_out": 172887,
-          "ln2": 37598,
-          "fc1": 678937,
-          "fc2": 607718,
-          "ln_f": 37542,
-          "lm_head": 2376983
+          "embed": 2571,
+          "ln1": 3247,
+          "qkv": 266002,
+          "attention": 203108,
+          "attn_out": 89284,
+          "ln2": 3193,
+          "fc1": 353484,
+          "fc2": 342724,
+          "ln_f": 3199,
+          "lm_head": 1418506
         },
-        "elf_sha256": "1fee52c3bfe41123d6d80a6d549528c28b6162419f7f7cc596d1ad35063a2b74"
+        "elf_sha256": "c8702b25bcfa6dba80cbe95cdc63b9f309f8b7521e6efcb2b69f01b7d71a9e09"
       },
       "prefill": {
-        "cycles": 6993947,
+        "cycles": 4488012,
         "kernels": {
           "embed": 39912,
-          "ln1": 75666,
-          "qkv": 1032822,
-          "attention": 270318,
-          "attn_out": 364206,
-          "ln2": 75676,
-          "fc1": 1431348,
-          "fc2": 1289164,
-          "ln_f": 37852,
-          "lm_head": 2376983
+          "ln1": 76696,
+          "qkv": 650030,
+          "attention": 270708,
+          "attn_out": 236932,
+          "ln2": 76706,
+          "fc1": 918680,
+          "fc2": 761476,
+          "ln_f": 38366,
+          "lm_head": 1418506
         },
-        "elf_sha256": "34eebdb96e9294e0ba5d98d16f262bb9f994f5eb77de949c9afad805bbbad827"
+        "elf_sha256": "83dba88074137c84d72b685884750c7ce1eb812abf5ce69337f758981b9e1000"
       }
     },
     "dtcm64": {
       "decode": {
-        "cycles": 4817684,
+        "cycles": 2690392,
         "kernels": {
           "embed": 2794,
-          "ln1": 37598,
-          "qkv": 480580,
-          "attention": 388653,
-          "attn_out": 172835,
-          "ln2": 37449,
-          "fc1": 678876,
-          "fc2": 606898,
-          "ln_f": 37449,
-          "lm_head": 2374552
+          "ln1": 3889,
+          "qkv": 266466,
+          "attention": 203699,
+          "attn_out": 89740,
+          "ln2": 3851,
+          "fc1": 354412,
+          "fc2": 343180,
+          "ln_f": 3855,
+          "lm_head": 1418506
         },
-        "elf_sha256": "33e0945c8d5b651ebcd0f645ff652d710afc3581b1c80d3294e9a81b0f3eafc3"
+        "elf_sha256": "433b5c067bd1e7d699c7f5f52ee3fc30161a74aa38e236d54038fe26506686e0"
       },
       "prefill": {
-        "cycles": 4736085,
+        "cycles": 3010618,
         "kernels": {
-          "embed": 43665,
-          "ln1": 37608,
-          "qkv": 525029,
-          "attention": 138566,
-          "attn_out": 182051,
-          "ln2": 37613,
-          "fc1": 715613,
-          "fc2": 643762,
-          "ln_f": 37626,
-          "lm_head": 2374552
+          "embed": 43667,
+          "ln1": 38092,
+          "qkv": 335579,
+          "attention": 138962,
+          "attn_out": 118628,
+          "ln2": 38097,
+          "fc1": 460077,
+          "fc2": 380900,
+          "ln_f": 38110,
+          "lm_head": 1418506
         },
-        "elf_sha256": "cec972966a3f49414048b1b158a5890cbdbc48a4d36c17b502afa67302c265b0"
+        "elf_sha256": "0a6c4289f2339a66e6a2dee3bc9a299189ca08fc2f2580429f8ec08bd288d173"
       }
     }
   }

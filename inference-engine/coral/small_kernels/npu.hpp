@@ -257,8 +257,8 @@ E2E_INLINE void mac(const void* a_rows, uint32_t a_stride, const void* b_rows,
 //   r + 16, r + 17 (low r, low r + 1, high r, high r + 1) into v16, v18, v20,
 //   v22 (columns 0-31) and v24, v26, v28, v30 (columns 32-63). Bases v16,
 //   v17, v24, v25 are the 16-column groups of the four accumulators.
-// - A: lanes 0-7 of a register loaded at activation row j are row j
-//   (kBlockTokens = 8). Stage s uses base v8 + (s & 1), loaded with rows r,
+// - A: lanes 0..tile_rows-1 of a register loaded at activation row j are
+//   row j (rows kBlockTokens = 8 or 16 bytes apart). Stage s uses base v8 + (s & 1), loaded with rows r,
 //   r + 1, r + 16, r + 17 into v8 + h, v10 + h, v12 + h, v14 + h, h = s & 1.
 // Within a stage the k order differs from the packed order; integer sums
 // are exact, so the result does not depend on it.
@@ -269,7 +269,10 @@ E2E_INLINE void mac(const void* a_rows, uint32_t a_stride, const void* b_rows,
 // and the A rows of stage s + 2 right after the MACs of stage s (they use the
 // same registers), with m1 loads in the configuration the MACs set.
 constexpr uint32_t kWeightShift = 4;
-static_assert(kBlockTokens == 8, "mac4_i4: two activation rows per register");
+static_assert(kBlockTokens == 8 || kBlockTokens == 16,
+              "mac4_i4: activation rows 8 or 16 bytes apart");
+#define E2E_STR_(x) #x
+#define E2E_STR(x) E2E_STR_(x)
 E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
                         uint32_t tile_rows) {
     const void* address;
@@ -280,10 +283,10 @@ E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
 // A rows 2s, 2s + 1, 2s + 16, 2s + 17 of stage s into v8 + h, v10 + h,
 // v12 + h, v14 + h (h = s & 1): m1 loads, vl = 16.
 #define E2E_LOAD_A(s, va, vb, vc, vd)                                          \
-    "addi %[t], %[a], (2*" #s ")*8\n\tvle8.v " #va ", (%[t])\n\t"              \
-    "addi %[t], %[a], (2*" #s "+1)*8\n\tvle8.v " #vb ", (%[t])\n\t"            \
-    "addi %[t], %[a], (2*" #s "+16)*8\n\tvle8.v " #vc ", (%[t])\n\t"           \
-    "addi %[t], %[a], (2*" #s "+17)*8\n\tvle8.v " #vd ", (%[t])\n\t"
+    "addi %[t], %[a], (2*" #s ")*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #va ", (%[t])\n\t"              \
+    "addi %[t], %[a], (2*" #s "+1)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vb ", (%[t])\n\t"            \
+    "addi %[t], %[a], (2*" #s "+16)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vc ", (%[t])\n\t"           \
+    "addi %[t], %[a], (2*" #s "+17)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vd ", (%[t])\n\t"
 #define E2E_LOAD_A0(s) E2E_LOAD_A(s, v8, v10, v12, v14)
 #define E2E_LOAD_A1(s) E2E_LOAD_A(s, v9, v11, v13, v15)
 // B rows from one half-row: low nibbles (x << 4), high nibbles (x & 0xF0).
