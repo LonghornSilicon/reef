@@ -15,12 +15,18 @@ static void issue_weights(uint32_t weights, uint32_t in_dim, uint32_t chunks,
         kChunkBytes + (chunk == chunks - 1 ? 256 : 0));
 }
 
+// One int32 slice of an accumulator, as the true sum: mac4_i4 accumulates 16 x
+// the product (see there), and every sum is a multiple of 16.
+static inline vint32m4_t read_sum(uint32_t slice) {
+    return __riscv_vsra_vx_i32m4(vtmv(slice), kWeightShift, 16);
+}
+
 // Column block col_block, held in the accumulator tile_sel selects. Weights
 // are symmetric int4 (no zero point), so no activation-sum correction.
 static void epilogue(Mode mode, uint32_t col_block, uint32_t tile_sel,
                      const int32_t* bias, int8_t* out, uint32_t tokens) {
     if (mode == kArgmax) { // logits of 16 vocabulary entries, row 0
-        const vint32m4_t logits = vtmv(tile_sel);
+        const vint32m4_t logits = read_sum(tile_sel);
         const vint32m4_t best = __riscv_vle32_v_i32m4(dtcm.best_logit, 16);
         const vbool8_t greater = __riscv_vmsgt_vv_i32m4_b8(logits, best, 16);
         __riscv_vse32_v_i32m4(
@@ -39,7 +45,7 @@ static void epilogue(Mode mode, uint32_t col_block, uint32_t tile_sel,
         const vint32m4_t bias_vec = __riscv_vle32_v_i32m4(bias, 16);
         for (uint32_t row = 0; row < tokens; ++row) {
             const vint32m4_t value =
-                __riscv_vadd_vv_i32m4(vtmv(tile_sel | row), bias_vec, 16);
+                __riscv_vadd_vv_i32m4(read_sum(tile_sel | row), bias_vec, 16);
             __riscv_vse8_v_i8m1(
                 out + row * kHidden + col_block * 16,
                 to_i4(__riscv_vsra_vx_i32m4(value, kRequantShift, 16)), 16);
@@ -49,7 +55,7 @@ static void epilogue(Mode mode, uint32_t col_block, uint32_t tile_sel,
     for (uint32_t j = 0; j < 16; ++j) { // feature col_block*16+j over tokens
         int8_t* out_row = out + (col_block * 16 + j) * kBlockTokens;
         vint32m4_t value = __riscv_vsra_vx_i32m4(
-            __riscv_vadd_vx_i32m4(vtmv(tile_sel | kColumnSlice | j), bias[j],
+            __riscv_vadd_vx_i32m4(read_sum(tile_sel | kColumnSlice | j), bias[j],
                                   16),
             kRequantShift, 16);
         if (mode == kResidual) {
