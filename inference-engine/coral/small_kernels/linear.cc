@@ -6,14 +6,24 @@
 namespace npu {
 
 // ---- Linear: out = act[K][16] x W[K x N] on the matrix engine ------------
-static void issue_weights(uint32_t weights, uint32_t in_dim, uint32_t chunks,
-                          uint32_t index) {
-    const uint32_t group = index / chunks;
-    const uint32_t chunk = index % chunks;
-    dma(weights + group * (in_dim * 32 + 256) + chunk * kChunkBytes,
-        addr(dtcm.scratch.weights[index & 1]),
-        kChunkBytes + (chunk == chunks - 1 ? 256 : 0));
-}
+// Walks the weight DMAs in flash order: a group's chunks, the last with the
+// group's 256 B of biases, then the next group. No divisions: they cost the
+// scalar divider up to 32 cycles each, per chunk.
+struct WeightStream {
+    uint32_t src;    // flash address of the next chunk
+    uint32_t chunk;  // its index in its group
+    uint32_t chunks; // chunks per group
+    uint32_t buf;    // DTCM buffer it goes to
+
+    void issue() {
+        const bool last = chunk == chunks - 1;
+        const uint32_t len = kChunkBytes + (last ? 256 : 0);
+        dma(src, addr(dtcm.scratch.weights[buf]), len);
+        src += len;
+        chunk = last ? 0 : chunk + 1;
+        buf ^= 1;
+    }
+};
 
 // One int32 slice of an accumulator, as the true sum: mac4_i4 accumulates 16 x
 // the product (see there), and every sum is a multiple of 16.
@@ -97,25 +107,29 @@ static void epilogue(Mode mode, uint32_t col_block, uint32_t tile_sel,
 void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
             const int8_t* act, uint32_t tokens, Mode mode, int8_t* out) {
     const uint32_t chunks = in_dim / kChunkRows;
-    const uint32_t total = out_dim / 64 * chunks;
-    issue_weights(weights, in_dim, chunks, 0);
-    for (uint32_t i = 0; i < total; ++i) {
-        dma_wait();
-        if (i + 1 < total) {
-            issue_weights(weights, in_dim, chunks, i + 1);
-        }
-        const uint32_t chunk = i % chunks;
-        const uint8_t* buf = dtcm.scratch.weights[i & 1];
-        if (chunk == 0) {
-            vtzero(true);
-        }
-        mac4_i4(act + chunk * kChunkRows * kBlockTokens, buf, tokens);
-        if (chunk == chunks - 1) {
-            const auto* bias = reinterpret_cast<const int32_t*>(buf + kChunkBytes);
-            for (uint32_t acc = 0; acc < 4; ++acc) {
-                epilogue(mode, i / chunks * 4 + acc, acc_tile(acc),
-                         bias + acc * 16, out, tokens);
+    const uint32_t groups = out_dim / 64;
+    WeightStream stream = {weights, 0, chunks, 0};
+    stream.issue();
+    uint32_t buf = 0;
+    for (uint32_t group = 0; group < groups; ++group) {
+        for (uint32_t chunk = 0; chunk < chunks; ++chunk) {
+            dma_wait();
+            if (group + 1 < groups || chunk + 1 < chunks) {
+                stream.issue();
             }
+            if (chunk == 0) {
+                vtzero(true);
+            }
+            mac4_i4(act + chunk * kChunkRows * kBlockTokens,
+                    dtcm.scratch.weights[buf], tokens);
+            buf ^= 1;
+        }
+        // The group's last chunk is in buffer buf ^ 1, its biases after it.
+        const auto* bias = reinterpret_cast<const int32_t*>(
+            dtcm.scratch.weights[buf ^ 1] + kChunkBytes);
+        for (uint32_t acc = 0; acc < 4; ++acc) {
+            epilogue(mode, group * 4 + acc, acc_tile(acc), bias + acc * 16,
+                     out, tokens);
         }
     }
 }
