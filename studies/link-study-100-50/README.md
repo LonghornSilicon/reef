@@ -19,6 +19,7 @@ are in SETUP.md.
 | `patches/sim/` | Simulator changes |
 | `patches/firmware/` | One patch per firmware tree |
 | `matrix-vs-vector/` | Microbenchmark: matrix array vs iso-area vector units, weights from flash, normal LSUs |
+| `dual-link/` | 7M decode with a third of the weights streamed over the PSRAM link (two real links, two DMA channels) |
 
 ## Rebuilding
 

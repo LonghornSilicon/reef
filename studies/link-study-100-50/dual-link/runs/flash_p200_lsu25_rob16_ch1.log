@@ -1,0 +1,95 @@
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/machines/m3_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/matrix/coral_vme.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/memory/xspi_dtr.yaml"
+  [in] Configuration: Node "" <- file: "/home/user/simsrc/reef-perf/configs/memory/psram_kv.yaml"
+  [in] Configuration: Parameter "top.memory.params.host_boot" <- value: "true"
+  [in] Configuration: Parameter "top.memory.params.ext_mem_bytes_per_cycle" <- value: "2"
+  [in] Configuration: Parameter "top.memory.params.ext_mem_latency" <- value: "18"
+  [in] Configuration: Parameter "top.memory.params.ext_ram_latency" <- value: "28"
+  [in] Configuration: Parameter "top.memory.params.ext_ram_max_burst_bytes" <- value: "372"
+  [in] Configuration: Parameter "top.memory.params.ext_ram_bytes_per_cycle" <- value: "1"
+  [in] Configuration: Parameter "top.memory.params.ext_ram_mb" <- value: "32"
+  [in] Configuration: Parameter "top.memory.params.dma_channels" <- value: "1"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_load_reg_overhead" <- value: "1"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_store_reg_overhead" <- value: "1"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_vector_switch_cycles" <- value: "0"
+  [in] Configuration: Parameter "top.core.lsu.params.lsu_scalar_occupancy_overhead" <- value: "1"
+  [in] Configuration: Parameter "top.core.rob.params.rob_entries" <- value: "16"
+
+Setting up Simulation Content...
+Resources:
+  dispatch, fetch, lsu, matrix, memory, rob, scalar_exec, vector
+Building tree...
+Configuring tree...
+Finalizing tree...
+Preparing to run...
+Meta-Parameters:
+  architecture: NONE
+  is_final_config: false
+Non-default model parameters: 30
+Running...
+Running Complete
+  Simulation Performance      : wall(6.8300), system(0.0100), user(6.8100)
+  Scheduler Tick Rate  (KTPS): 341.078  (1k ticks per second)
+  Scheduler Event Rate (KEPS): 1146.06 KEPS (1k events per second)
+  Scheduler Events Fired: 7804697
+Run Successful!
+Saving reports...
+
+==================== reef_perf summary ====================
+  program             : elfs/flash_p200.elf
+  instructions retired: 1180490
+  cycles              : 2322740
+  IPC                 : 0.508
+  taken branches/jumps: 24641
+  boot cycles (host)  : 63268 (included in cycles)
+  ROI cycles (mcycle) : 2243018
+
+  Dispatch: cycles with no dispatch, by cause
+    (dispatched)              573215   24.7%
+    ibuf_empty                 72085    3.1%
+    raw_hazard                376513   16.2%
+    waw_hazard                     0    0.0%
+    rob_full                 1227731   52.9%
+    lsu_queue_full             73178    3.2%
+    vector_queue_full              7    0.0%
+    matrix_queue_full              0    0.0%
+
+  Top-down: dispatch slots (4 per cycle; docs/topdown.md)
+    retiring                 1180490   12.7%
+    frontend_bound            337118    3.6%
+      branch_resteer           24946    0.3%
+      fetch_bandwidth         312172    3.4%
+    backend_bound            7773308   83.7%
+      core                   1525771   16.4%
+      memory                 3991427   43.0%
+      vector                 1495450   16.1%
+      matrix                  760660    8.2%
+
+  Pools: utilization (busy cycles / (resources * cycles))
+    core.alu         x4  ops     401591  util   4.3%
+    core.mul         x1  ops       7828  util   0.3%
+    core.div         x1  ops         19  util   0.0%
+    core.fpu         x1  ops          0  util   0.0%
+    core.fdiv        x1  ops          0  util   0.0%
+    core.lsu         x1  ops     428928  util  53.3%
+    vector.alu       x2  ops     530915  util  11.4%
+    vector.mul       x2  ops      29376  util   0.6%
+    vector.div       x1  ops          0  util   0.0%
+    vector.fdiv      x1  ops          0  util   0.0%
+    vector.fma       x2  ops          0  util   0.0%
+    vector.permute_reduce x1  ops       1956  util   0.1%
+    vector.fp_reduce x1  ops          0  util   0.0%
+    matrix.matrix_cmd x1  ops     177616  util   7.6%
+    matrix.matrix_array x1  ops     114688  util   4.9%
+    matrix.matrix_ctrl x1  ops       1600  util   0.3%
+    memory.itcm      x1  ops          0  util   0.0%
+    memory.itcm_fetch x1  ops     575764  util  24.8%
+    memory.dtcm      x1  ops     410279  util  33.8%
+    memory.axi_data  x1  ops      18649  util   0.8%
+    memory.axi_outstanding x1  ops      18649  util   1.6%
+    memory.ext_mem_link x1  ops       3589  util  82.9%
+    memory.ext_ram_link x1  ops        160  util   5.3%
+============================================================
+rc=0

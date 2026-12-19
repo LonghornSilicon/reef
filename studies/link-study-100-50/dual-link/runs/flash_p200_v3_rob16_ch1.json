@@ -1,0 +1,71 @@
+{
+  "program": "elfs/flash_p200.elf",
+  "instructions": 1180490,
+  "functional_instructions": 1180490,
+  "cycles": 2344060,
+  "ipc": 0.503609,
+  "taken_redirects": 24641,
+  "boot_cycles": 63268,
+  "mcycle_reads": [94268, 96354, 98825, 322614, 488804, 564118, 566589, 864226, 1155937, 1158408, 2343981],
+  "roi_cycles": 2249713,
+  "roi_instructions": 1148842,
+  "dispatch": {
+    "cycles_with_dispatch": 568348,
+    "stall_ibuf_empty": 73800,
+    "stall_raw_hazard": 395286,
+    "stall_waw_hazard": 0,
+    "stall_rob_full": 1213254,
+    "stall_lsu_queue_full": 93346,
+    "stall_vector_queue_full": 7,
+    "stall_matrix_queue_full": 0
+  },
+  "topdown": {
+    "dispatch_width": 4,
+    "slots": 9376164,
+    "retiring": 1180490,
+    "frontend_bound": {"branch_resteer": 18129, "fetch_bandwidth": 290016},
+    "backend_bound": {
+      "core": {"raw_hazard": 1565801, "waw_hazard": 134, "rob_full": 18044},
+      "memory": {"raw_hazard": 604115, "rob_full": 2818520, "lsu_queue_full": 376509},
+      "vector": {"raw_hazard": 26803, "rob_full": 1739473, "vector_queue_full": 245},
+      "matrix": {"raw_hazard": 1160, "rob_full": 736725}
+    }
+  },
+  "pools": {
+    "alu": {"count": 4, "ops": 401591, "busy_cycles": 401591},
+    "mul": {"count": 1, "ops": 7828, "busy_cycles": 7828},
+    "div": {"count": 1, "ops": 19, "busy_cycles": 486},
+    "fpu": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "fdiv": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "lsu": {"count": 1, "ops": 428928, "busy_cycles": 1446623},
+    "alu": {"count": 2, "ops": 530915, "busy_cycles": 530915},
+    "mul": {"count": 2, "ops": 29376, "busy_cycles": 29376},
+    "div": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "fdiv": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "fma": {"count": 2, "ops": 0, "busy_cycles": 0},
+    "permute_reduce": {"count": 1, "ops": 1956, "busy_cycles": 2244},
+    "fp_reduce": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "matrix_cmd": {"count": 1, "ops": 177616, "busy_cycles": 177616},
+    "matrix_array": {"count": 1, "ops": 114688, "busy_cycles": 114688},
+    "matrix_ctrl": {"count": 1, "ops": 1600, "busy_cycles": 6400},
+    "itcm": {"count": 1, "ops": 0, "busy_cycles": 0},
+    "itcm_fetch": {"count": 1, "ops": 629568, "busy_cycles": 629568},
+    "dtcm": {"count": 1, "ops": 410279, "busy_cycles": 785743},
+    "axi_data": {"count": 1, "ops": 18649, "busy_cycles": 18649},
+    "axi_outstanding": {"count": 1, "ops": 18649, "busy_cycles": 37298},
+    "ext_mem_link": {"count": 1, "ops": 3589, "busy_cycles": 1926234},
+    "ext_ram_link": {"count": 1, "ops": 160, "busy_cycles": 124160}
+  },
+  "matrix": {
+    "ops": {"zero": 800, "discard": 0, "move_to_tile": 0, "move_to_vector": 800, "tile_load": 0, "tile_store": 0, "mac": 114688, "nop": 0},
+    "useful_macs": 7340032,
+    "capacity_macs": 29360128,
+    "mac_utilization": 0.25,
+    "array_busy_cycles": 114688,
+    "mem_beats": 0,
+    "subtile_reads": 461952,
+    "subtile_writes": 509952,
+    "area_um2": null,
+    "energy_pj": null
+  }
+}

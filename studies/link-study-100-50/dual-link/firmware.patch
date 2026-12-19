@@ -1,0 +1,32 @@
+--- coral/small_kernels/npu.hpp	2026-12-16 15:26:19.417748118 +0000
++++ coral/small_kernels/npu.hpp	2026-12-19 22:43:15.730848099 +0000
+@@ -118,6 +118,9 @@
+ static_assert(kValueCache + kCacheBytes <= kPsramBase + (8U << 20),
+               "KV cache past the 8 MB PSRAM");
+ 
++// Dual-link study: a copy of the weights 16 MB into a 32 MB PSRAM.
++constexpr uint32_t kWeightCopy = kPsramBase + (16U << 20);
++
+ // ---- DMA (reef-perf memory/Dma.h; register block is an assumption) -------
+ E2E_INLINE uint32_t addr(const void* ptr) {
+     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ptr));
+--- coral/small_kernels/linear.cc	2026-12-16 15:26:19.417748118 +0000
++++ coral/small_kernels/linear.cc	2026-12-19 22:43:15.730712177 +0000
+@@ -18,7 +18,17 @@
+     void issue() {
+         const bool last = chunk == chunks - 1;
+         const uint32_t len = kChunkBytes + (last ? 256 : 0);
++#ifdef E2E_DUAL_LINK
++        // Dual-link: the tail of every chunk comes from a copy of the weights
++        // in the PSRAM (kWeightCopy mirrors the flash layout), at the same
++        // time as the head comes from flash. Needs dma_channels 2.
++        const uint32_t ram = last ? E2E_DUAL_LAST : E2E_DUAL_LINK;
++        const uint32_t dst = addr(dtcm.scratch.weights[buf]);
++        dma(src, dst, len - ram);
++        dma(src - kFlashBase + kWeightCopy + (len - ram), dst + (len - ram), ram);
++#else
+         dma(src, addr(dtcm.scratch.weights[buf]), len);
++#endif
+         src += len;
+         chunk = last ? 0 : chunk + 1;
+         buf ^= 1;
