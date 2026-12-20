@@ -37,6 +37,7 @@
 
 #include "common/Interfaces.h"
 #include "common/Types.h"
+#include "memory/OperandStream.h"
 
 #include <cstdint>
 #include <functional>
@@ -90,6 +91,10 @@ public:
   /// \returns the cycle the last started transfer finishes, or 0 if none.
   Cycle getFinish() const { return Jobs.empty() ? 0 : Jobs.back().Finish; }
 
+  /// Connects the weight stream \p NewStream: transfers to a stream window
+  /// go into it (memory/OperandStream.h). It must outlive the DMA.
+  void setStream(OperandStream *NewStream) { Stream = NewStream; }
+
   /// \returns the totals so far.
   const DmaStats &getStats() const { return Stats; }
 
@@ -120,6 +125,7 @@ private:
   uint32_t Len = 0;
   std::vector<Job> Jobs;
   DmaStats Stats;
+  OperandStream *Stream = nullptr;
 };
 
 } // namespace reef_perf

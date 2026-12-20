@@ -292,7 +292,8 @@ void ReefSim::writeJSON(std::ostream &OS) const {
     OS << "  \"operand_fifo\": {\"pushed\": " << Fifo.Pushed
        << ", \"popped\": " << Fifo.Popped << ", \"bytes\": " << Fifo.Bytes
        << ", \"underflows\": " << Fifo.Underflows
-       << ", \"stall_cycles\": " << Fifo.StallCycles << "},\n";
+       << ", \"stall_cycles\": " << Fifo.StallCycles
+       << ", \"max_held\": " << Fifo.MaxHeld << "},\n";
   writeMatrix(OS, *MatrixModule.getUnit());
   OS << "}\n";
 }

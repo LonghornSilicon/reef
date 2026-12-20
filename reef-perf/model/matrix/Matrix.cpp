@@ -145,7 +145,7 @@ Cycle Matrix::getVectorSourcesReady(const Inst &I) const {
       continue;
     unsigned Idx = Reg.getIndex();
     if (FromStream && Idx >= StreamReg)
-      continue; // B comes from the FIFO.
+      continue; // B comes from the weight stream.
     Ready = std::max(Ready, OwnVReady.at(Idx));
     if (VectorRegs)
       Ready = std::max(Ready, VectorRegs->getRegisterReady(Idx));
@@ -345,7 +345,7 @@ void Matrix::executeInst(const InstRef &I) {
   if (UsesCtrl && CtrlWaitsForDrain)
     Earliest = std::max(Earliest, ArrayDrain + 1);
   if (takesStream(*I)) {
-    sparta_assert(Stream, "the operand FIFO was not connected");
+    sparta_assert(Stream, "the weight stream was not connected");
     Earliest = Stream->pop(Earliest);
   }
   Cycle Start = Earliest;

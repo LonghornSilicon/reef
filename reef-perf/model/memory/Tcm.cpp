@@ -19,9 +19,9 @@ uint32_t reef_perf::getTcmPriority(RequesterKind Kind) {
   switch (Kind) {
   case RequesterKind::IFetch:
   case RequesterKind::LSU:
+  case RequesterKind::Matrix: // Not in M3; treated as part of the core.
     return 0;
   case RequesterKind::AxiSlave:
-  case RequesterKind::Matrix: // The operand stream; not in M3.
     return 1;
   case RequesterKind::Debug:
     return 2;

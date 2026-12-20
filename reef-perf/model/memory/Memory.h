@@ -58,13 +58,6 @@ public:
     PARAMETER(uint32_t, dma_beat_bytes, 16, "Bytes per DMA beat into a TCM")
     PARAMETER(uint32_t, dma_queue_depth, 0,
               "Unfinished DMA transfers before a GO store waits (0: no limit)")
-    PARAMETER(uint32_t, fifo_depth, 8,
-              "Units (one MAC's B operand) the matrix engine's DTCM operand "
-              "FIFO holds (assumption, not in the RTL)")
-    PARAMETER(uint32_t, fifo_beat_bytes, 16,
-              "DTCM bytes per read into the operand FIFO")
-    PARAMETER(uint32_t, fifo_setup_cycles, 4,
-              "Cycles from an operand FIFO GO store to its first read")
     PARAMETER(bool, host_boot, false,
               "Time the host's ITCM load before the core leaves reset")
     PARAMETER(bool, host_boot_data, false,
@@ -121,7 +114,7 @@ public:
   /// \returns the DMA, for its statistics.
   const Dma &getDma() const { return DMA; }
 
-  /// \returns the matrix engine's operand FIFO.
+  /// \returns the matrix engine's weight stream.
   OperandStream &getOperandStream() { return Stream; }
   const OperandStream &getOperandStream() const { return Stream; }
 

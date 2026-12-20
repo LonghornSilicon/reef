@@ -192,8 +192,7 @@ inline ExecTarget getExecTarget(const Inst &I) {
   return ExecTarget::Scalar;
 }
 
-/// The matrix engine's way to its DTCM operand FIFO
-/// (memory/OperandStream.h).
+/// The matrix engine's way to its weight stream (memory/OperandStream.h).
 class OperandStreamInterface {
 public:
   virtual ~OperandStreamInterface() = default;

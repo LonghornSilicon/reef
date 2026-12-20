@@ -86,8 +86,9 @@ public:
               "Cycles from the result being written to the core seeing the "
               "instruction complete")
     PARAMETER(bool, mtx_stream_b, false,
-              "MACs with B = v25 take B from the DTCM operand FIFO, not from "
-              "vector registers (assumption, not in the RTL)")
+              "MACs with B = v25 take B from the weight stream, which the DMA "
+              "fills from flash, not from vector registers (assumption, not "
+              "in the RTL)")
     // Compute fabric (MatrixFabric).
     PARAMETER(uint32_t, mtx_num_arrays, 1, "Independent MAC arrays")
     PARAMETER(uint32_t, mtx_pe_rows, 8, "PE rows per array")
@@ -180,7 +181,7 @@ public:
   /// outlive the unit.
   void setVectorRegisters(VectorRegisterInterface *Regs) { VectorRegs = Regs; }
 
-  /// Connects the DTCM operand FIFO \p NewStream, which must outlive the unit.
+  /// Connects the weight stream \p NewStream, which must outlive the unit.
   void setOperandStream(OperandStreamInterface *NewStream) {
     Stream = NewStream;
   }

@@ -67,6 +67,20 @@ void Dma::start(Cycle Arrive) {
   std::vector<Cycle> Ready;
   for (const auto &[Base, IsStore] :
        {std::pair{Src, false}, std::pair{Dst, true}}) {
+    const int Window = Stream ? OperandStream::getWindow(Base) : -1;
+    if (IsStore && Window >= 0) {
+      // The weight stream: each unit goes into the FIFO when its last byte is
+      // in. No TCM is booked.
+      const uint32_t UnitIn =
+          OperandStream::getUnitInBytes(static_cast<unsigned>(Window));
+      for (uint32_t Done = 0; Done < Len; Done += UnitIn) {
+        const uint32_t Last = std::min(Len, Done + UnitIn) - 1;
+        Stream->push(Ready.empty() ? Begin + (Last / BeatBytes) + 1
+                                   : Ready[Last / BeatBytes],
+                     std::min(UnitIn, Len - Done));
+      }
+      continue;
+    }
     Tcm *Target = FindTcm(Base);
     if (!Target) {
       // The end's own memory: the flash, or the RAM for a KV cache address.
