@@ -6,10 +6,16 @@ changes.
 
 ## Setup
 
-Build reef-perf at the commit in `manifest.json` (1669e01 on
-`inference/reef-perf-weight-stream`: b9dc6b6 plus the weight stream below, which is
-off unless `matrix_in=flash_fifo`, so every other run keeps b9dc6b6's cycles),
-then:
+Build reef-perf at b9dc6b6 with `reef_perf_weight_stream.patch` applied (it
+adds the weight stream for `matrix_in=flash_fifo`; with that off, runs keep
+b9dc6b6's cycles):
+
+```
+git -C <checkout> checkout b9dc6b6
+git -C <checkout> apply <this dir>/reef_perf_weight_stream.patch
+```
+
+then build it and set:
 
 ```
 export REEF_PERF_DIR=<checkout>/reef-perf    # contains build/bin/reef_perf

@@ -12,7 +12,8 @@
   },
   "kernel_source": "coral/small_kernels",
   "reef_perf": {
-    "commit": "1669e01",
+    "commit": "b9dc6b6",
+    "patch": "reef_perf_weight_stream.patch",
     "configs": [
       "configs/machines/m3.yaml",
       "configs/machines/m3_vme.yaml",

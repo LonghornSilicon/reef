@@ -296,6 +296,8 @@ def reef_perf_dir() -> Path:
 
 def check_commit(root: Path) -> None:
     want = MANIFEST["reef_perf"]["commit"]
+    if not (root / "model/memory/OperandStream.h").exists():
+        print(f"warning: {root} lacks {MANIFEST['reef_perf']['patch']}; matrix_in=flash_fifo will not work")
     try:
         have = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
