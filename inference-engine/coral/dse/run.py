@@ -6,11 +6,16 @@
     run.py --set vec_scale=4                 # 4x vector engine (bundle)
     run.py --set dtcm_kb=64                  # picks the dtcm64 firmware
     run.py --sweep flash_bw=1,2,4,8 --workload decode
+    run.py --set matrix_in=fifo --sweep fifo_depth=2,4,8,16
+    run.py --set quant=per_channel --set w_bits=8 --set a_bits=8
     run.py --list                            # every parameter and its default
 
 Parameters are short names from params.json, or full reef-perf paths
 (--set top.memory.params.dtcm_latency=2). Hardware parameters become a reef-perf
-config overlay; firmware parameters (dtcm_kb, matrix) pick the ELF variant.
+config overlay; firmware parameters (dtcm_kb, matrix_in, quant, w_bits, a_bits,
+kv_bits) pick the ELF. ELFs in elfs/ are used when they match; any other
+combination is built into build/dse_elfs/ (needs the Coral toolchain, as
+build_elfs.sh).
 Every value is checked against the config reef-perf reports it used.
 
 reef-perf: set REEF_PERF_DIR to a reef-perf checkout built at the commit in
@@ -35,6 +40,8 @@ from typing import Any
 DSE = Path(__file__).resolve().parent
 ENGINE = DSE.parent.parent
 ELFS = DSE / "elfs"
+BUILT = ENGINE / "build" / "dse_elfs"
+KERNELS = ENGINE / "coral" / "small_kernels"
 RUNS = ENGINE / "build" / "dse_runs"
 CLOCK_MHZ = 50
 
@@ -102,24 +109,82 @@ def expand(settings: list[str]) -> dict[str, Any]:
     return out
 
 
-def pick_variant(settings: dict[str, Any]) -> str:
-    """Chooses the firmware variant from the firmware parameters."""
-    dtcm_kb = settings.get("dtcm_kb", PARAMS["params"]["dtcm_kb"]["default"])
-    matrix = str(settings.get("matrix", "on"))
-    if matrix not in ("on", "off"):
-        sys.exit("error: matrix must be on or off")
-    fits = [
-        (v["min_dtcm_kb"], name)
-        for name, v in MANIFEST["variants"].items()
-        if v["matrix"] == matrix and v["min_dtcm_kb"] <= dtcm_kb
-    ]
-    if not fits:
-        have = ", ".join(
-            f"{n} (matrix {v['matrix']}, >= {v['min_dtcm_kb']} KB)"
-            for n, v in MANIFEST["variants"].items()
+def firmware(settings: dict[str, Any]) -> dict[str, Any]:
+    """The ELF the firmware parameters ask for: name, build flags, layout."""
+    params = PARAMS["params"]
+
+    def get(name: str) -> Any:
+        return settings.get(name, params[name]["default"])
+
+    if str(get("matrix")) != "on":
+        sys.exit("error: matrix=off (vector only) is not built yet")
+    matrix_in, quant = str(get("matrix_in")), str(get("quant"))
+    schemes = {"static": 0, "per_channel": 1, "dynamic": 2}
+    if matrix_in not in ("regs", "fifo"):
+        sys.exit("error: matrix_in must be regs or fifo")
+    if quant not in schemes:
+        sys.exit(f"error: quant must be one of {', '.join(schemes)}")
+    bits = {k: int(get(k)) for k in ("w_bits", "a_bits", "kv_bits")}
+    for k, v in bits.items():
+        if v not in (4, 8):
+            sys.exit(f"error: {k} must be 4 or 8 (the matrix engine multiplies int8)")
+    big = int(get("dtcm_kb")) >= 64
+    parts = (["dtcm64"] if big else []) + (["fifo"] if matrix_in == "fifo" else [])
+    parts += [] if quant == "static" else [quant]
+    if bits != {"w_bits": 4, "a_bits": 4, "kv_bits": 4}:
+        parts.append("w{w_bits}a{a_bits}kv{kv_bits}".format(**bits))
+    flags = ["-DE2E_BLOCK_TOKENS=16"] if big else []
+    flags += ["-DE2E_MATRIX_FIFO=1"] if matrix_in == "fifo" else []
+    flags += [f"-DE2E_QUANT={schemes[quant]}"] if quant != "static" else []
+    flags += [f"-DE2E_{k[:-5].upper()}_BITS={v}" for k, v in bits.items() if v != 4]
+    return {
+        "name": "+".join(parts) or "baseline",
+        "flags": flags,
+        "link": "coral/dse/link_dtcm64.ld" if big else "coral/runtime/link.ld",
+        "highmem": big,
+        "block_tokens": 16 if big else 8,
+        "matrix": "on",
+        "decode_only": quant == "dynamic",
+        "bits": bits,
+        "trailer": 256 + (320 if quant == "per_channel" else 0),
+        "sim": {"top.matrix.params.mtx_stream_b": True} if matrix_in == "fifo" else {},
+    }
+
+
+def elf_for(fw: dict, workload: str) -> Path:
+    """The committed ELF for fw, or one built (and cached) from the sources."""
+    elf_name = MANIFEST["workloads"][workload]["elf"]
+    committed = ELFS / fw["name"] / elf_name
+    if committed.exists():
+        return committed
+    flags = fw["flags"] + MANIFEST["workloads"][workload]["flags"]
+    source = b"".join(p.read_bytes() for p in sorted(KERNELS.glob("*")))
+    digest = hashlib.sha256(source + " ".join(flags + [fw["link"]]).encode()).hexdigest()[:10]
+    out = BUILT / f"{fw['name']}-{digest}" / elf_name.removesuffix(".elf")
+    if not (out / "e2e.elf").exists():
+        print(
+            f"building {fw['name']} / {elf_name} ({' '.join(flags)})",
+            file=sys.stderr,
         )
-        sys.exit(f"error: no firmware for matrix={matrix}, dtcm_kb={dtcm_kb}; built: {have}")
-    return max(fits)[1]  # the variant that uses the most of the DTCM
+        env = dict(
+            os.environ,
+            E2E_SRC="coral/small_kernels",
+            E2E_LINK=fw["link"],
+            E2E_OUT=str(out.relative_to(ENGINE)),
+        )
+        result = subprocess.run(
+            ["coral/tools/build.sh", *flags],
+            cwd=ENGINE,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0 or not (out / "e2e.elf").exists():
+            tail = (result.stdout + result.stderr).splitlines()[-15:]
+            if "DTCM" in tail[0] or any("DTCM" in t for t in tail):
+                tail.append("this combination does not fit a 32 KB DTCM; try --set dtcm_kb=64")
+            sys.exit(f"error: building {fw['name']} failed:\n" + "\n".join(tail))
+    return out / "e2e.elf"
 
 
 def overlay(settings: dict[str, Any]) -> dict[str, Any]:
@@ -130,6 +195,11 @@ def overlay(settings: dict[str, Any]) -> dict[str, Any]:
             paths[name] = value
             continue
         spec = PARAMS["params"][name]
+        need = spec.get("needs")
+        if need:
+            key, want = need.split("=")
+            if str(settings.get(key, PARAMS["params"][key]["default"])) != want:
+                sys.exit(f"error: {name} needs {need}")
         if spec.get("firmware"):
             continue
         if "index" in spec:
@@ -155,12 +225,12 @@ def nested(paths: dict[str, Any]) -> dict:
 # ---- Work per kernel and floors -------------------------------------------
 
 
-def linear_bytes(in_dim: int, out_dim: int) -> int:
-    """Packed int4 weights of one linear plus its int32 bias trailers."""
-    return out_dim // 64 * (in_dim * 32 + 256)
+def linear_bytes(in_dim: int, out_dim: int, fw: dict) -> int:
+    """Weights of one linear plus each 64-column group's trailer (biases, scales)."""
+    return out_dim // 64 * (in_dim * 64 * fw["bits"]["w_bits"] // 8 + fw["trailer"])
 
 
-def kernel_sequence(workload: str, variant: str) -> list[tuple[str, int, int, int]]:
+def kernel_sequence(workload: str, fw: dict) -> list[tuple[str, int, int, int]]:
     """(kernel, tokens, start_pos, layer) for each mcycle interval, in main.cc order."""
     m = MANIFEST["model"]
     w = MANIFEST["workloads"][workload]
@@ -169,7 +239,7 @@ def kernel_sequence(workload: str, variant: str) -> list[tuple[str, int, int, in
     if workload == "decode":
         blocks = [(w["start_pos"], 1)]
     else:
-        size = MANIFEST["variants"][variant]["block_tokens"]
+        size = fw["block_tokens"]
         blocks = [(s, min(size, w["prompt"] - s)) for s in range(0, w["prompt"], size)]
     for start, tokens in blocks:
         seq.append(("embed", tokens, start, 0))
@@ -179,30 +249,34 @@ def kernel_sequence(workload: str, variant: str) -> list[tuple[str, int, int, in
     return seq
 
 
-def kernel_work(kernel: str, tokens: int, start: int, layer: int) -> dict[str, int]:
+def kernel_work(kernel: str, tokens: int, start: int, layer: int, fw: dict) -> dict[str, int]:
     """Bytes over the flash and PSRAM links and int8 MACs for one kernel call."""
     m = MANIFEST["model"]
     h, mlp, heads, hd = m["hidden"], m["mlp"], m["heads"], m["head_dim"]
+    w, kv = fw["bits"]["w_bits"], fw["bits"]["kv_bits"]
     flash = psram = macs = 0
     if kernel == "embed":
-        flash = tokens * 2 * (h // 2)
+        flash = tokens * 2 * (h * w // 8)
     elif kernel in ("ln1", "ln2", "ln_f"):
-        flash = h  # gamma | beta, packed
+        flash = 2 * h * w // 8  # gamma | beta
     elif kernel == "qkv":
-        flash, macs = 3 * linear_bytes(h, h), 3 * h * h * tokens
+        flash, macs = 3 * linear_bytes(h, h, fw), 3 * h * h * tokens
     elif kernel == "attn_out":
-        flash, macs = linear_bytes(h, h), h * h * tokens
+        flash, macs = linear_bytes(h, h, fw), h * h * tokens
     elif kernel == "fc1":
-        flash, macs = linear_bytes(h, mlp), h * mlp * tokens
+        flash, macs = linear_bytes(h, mlp, fw), h * mlp * tokens
     elif kernel == "fc2":
-        flash, macs = linear_bytes(mlp, h), mlp * h * tokens
+        flash, macs = linear_bytes(mlp, h, fw), mlp * h * tokens
     elif kernel == "lm_head":
-        flash, macs = linear_bytes(h, m["vocab_padded"]), h * m["vocab_padded"]
+        flash, macs = (
+            linear_bytes(h, m["vocab_padded"], fw),
+            h * m["vocab_padded"],
+        )
     elif kernel == "attention":
         local, window = layer % 2 == 1, m["local_window"]
         first = (start + 1 - window) >> 4 if local and start + 1 > window else 0
         blocks = (start >> 4) + 1 - first
-        packed = 16 * hd // 2  # one packed 16-position K or V block
+        packed = 16 * hd * kv // 8  # one stored 16-position K or V block
         psram = heads * 2 * packed * (blocks + 1)  # read K, V; write back the newest block
         keys = sum(min(p + 1, window) if local else p + 1 for p in range(start, start + tokens))
         macs = 2 * heads * hd * keys  # q.K and P.V
@@ -229,7 +303,10 @@ def check_commit(root: Path) -> None:
     want = MANIFEST["reef_perf"]["commit"]
     try:
         have = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         print(f"warning: cannot tell which commit {root} is; the ELFs were measured at {want}")
@@ -256,16 +333,12 @@ def parse_final_config(path: Path) -> dict[str, Any]:
     return values
 
 
-def run_reef_perf(variant: str, workload: str, paths: dict[str, Any], fresh: bool) -> Path:
+def run_reef_perf(fw: dict, workload: str, paths: dict[str, Any], fresh: bool) -> Path:
     """Runs one ELF with the overlay; returns the run directory (cached by inputs)."""
-    v = MANIFEST["variants"][variant]
-    elf = ELFS / variant / MANIFEST["workloads"][workload]["elf"]
-    if not elf.exists():
-        sys.exit(f"error: {elf} missing; run build_elfs.sh")
-    digest = hashlib.sha256(
-        elf.read_bytes() + json.dumps(paths, sort_keys=True).encode()
-    ).hexdigest()[:12]
-    out = RUNS / f"{variant}-{workload}-{digest}"
+    elf = elf_for(fw, workload)
+    paths = {**fw["sim"], **paths}
+    digest = hashlib.sha256(elf.read_bytes() + json.dumps(paths, sort_keys=True).encode()).hexdigest()[:12]
+    out = RUNS / f"{fw['name']}-{workload}-{digest}"
     if not fresh and (out / "reef_perf.json").exists():
         return out
     out.mkdir(parents=True, exist_ok=True)
@@ -273,23 +346,33 @@ def run_reef_perf(variant: str, workload: str, paths: dict[str, Any], fresh: boo
 
     root = reef_perf_dir()
     native = os.environ.get("REEF_PERF_NATIVE") == "1"
-    rp, dse, o = (root, DSE, out) if native else (Path("/rp"), Path("/dse"), Path("/o"))
+    rp, eng, o = (root, ENGINE, out) if native else (Path("/rp"), Path("/eng"), Path("/o"))
+    dse = eng / DSE.relative_to(ENGINE)
     configs = [rp / c for c in MANIFEST["reef_perf"]["configs"]]
     configs += [dse / c for c in MANIFEST["reef_perf"]["dse_configs"]]
     if paths:
         configs.append(o / "overlay.yaml")
-    cmd = [str(rp / "build/bin/reef_perf"), "--elf", str(dse / elf.relative_to(DSE))]
+    cmd = [
+        str(rp / "build/bin/reef_perf"),
+        "--elf",
+        str(eng / elf.relative_to(ENGINE)),
+    ]
     for c in configs:
         cmd += ["-c", str(c)]
     cmd += ["--ext-mem-mb", str(MANIFEST["reef_perf"]["ext_mem_mb"])]
-    if v["highmem"]:
+    if fw["highmem"]:
         cmd.append("--highmem")
-    cmd += ["--write-final-config", str(o / "final.yaml"), "--json", str(o / "reef_perf.json")]
+    cmd += [
+        "--write-final-config",
+        str(o / "final.yaml"),
+        "--json",
+        str(o / "reef_perf.json"),
+    ]
     if not native:
         image = os.environ.get("REEF_PERF_IMAGE", "joshv-reef:latest")
         cmd = [
             "docker", "run", "--rm",
-            "-v", f"{root}:/rp:ro", "-v", f"{DSE}:/dse:ro", "-v", f"{out}:/o",
+            "-v", f"{root}:/rp:ro", "-v", f"{ENGINE}:/eng:ro", "-v", f"{out}:/o",
             image, *cmd,
         ]  # fmt: skip
     (out / "command.txt").write_text(" ".join(cmd) + "\n")
@@ -305,8 +388,15 @@ def run_reef_perf(variant: str, workload: str, paths: dict[str, Any], fresh: boo
 # ---- Results ---------------------------------------------------------------
 
 
-def analyze(variant: str, workload: str, out: Path, paths: dict[str, Any]) -> dict:
+def analyze(fw: dict, workload: str, out: Path, paths: dict[str, Any]) -> dict:
     data = load(out / "reef_perf.json")
+    paths = {**fw["sim"], **paths}
+    fifo = data.get("operand_fifo")
+    if fifo and (fifo["underflows"] or fifo["pushed"] != fifo["popped"]):
+        sys.exit(
+            f"error: operand FIFO pushed {fifo['pushed']}, popped {fifo['popped']}, "
+            f"{fifo['underflows']} underflows ({out}); the firmware and the FIFO disagree"
+        )
     final = parse_final_config(out / "final.yaml")
     for path, want in paths.items():
         have = final.get(path)
@@ -316,7 +406,7 @@ def analyze(variant: str, workload: str, out: Path, paths: dict[str, Any]) -> di
             sys.exit(f"error: asked for {path}={want}, reef-perf used {have}")
 
     reads = data["mcycle_reads"]
-    seq = kernel_sequence(workload, variant)
+    seq = kernel_sequence(workload, fw)
     if len(reads) - 1 != len(seq):
         sys.exit(
             f"error: {len(reads) - 1} timed intervals in {out}, expected {len(seq)}; "
@@ -328,14 +418,14 @@ def analyze(variant: str, workload: str, out: Path, paths: dict[str, Any]) -> di
         final["top.matrix.params.mtx_pe_rows"]
         * final["top.matrix.params.mtx_pe_cols"]
         * final["top.matrix.params.mtx_macs_per_pe_int8"]
-        if MANIFEST["variants"][variant]["matrix"] == "on"
+        if fw["matrix"] == "on"
         else None
     )
     kernels: dict[str, dict] = {}
     for i, (name, tokens, start, layer) in enumerate(seq):
         k = kernels.setdefault(name, {"cycles": 0, "flash": 0, "psram": 0, "macs": 0})
         k["cycles"] += reads[i + 1] - reads[i]
-        for key, value in kernel_work(name, tokens, start, layer).items():
+        for key, value in kernel_work(name, tokens, start, layer, fw).items():
             k[key] += value
 
     def floors(k: dict) -> dict:
@@ -356,7 +446,8 @@ def analyze(variant: str, workload: str, out: Path, paths: dict[str, Any]) -> di
         if name in pools
     }
     return {
-        "variant": variant,
+        "variant": fw["name"],
+        "operand_fifo": fifo,
         "workload": workload,
         "reef_perf_overrides": paths,
         "cycles": data["roi_cycles"],
@@ -387,6 +478,8 @@ def report(r: dict) -> None:
     base = baseline_of(r["workload"])
     bk = (base or {}).get("kernels", {})
     print(f"\n{r['workload']}: {MANIFEST['workloads'][r['workload']]['desc']}  [firmware {r['variant']}]")
+    if r["variant"] != "baseline":
+        print("  (vs M3: the baseline firmware on the M3 target)")
     print(f"  {'kernel':<10} {'cycles':>11} {'vs M3':>8} {'floor':>11}  limit")
     for name, k in r["kernels"].items():
         floor = max(k["floors"].values())
@@ -406,28 +499,44 @@ def report(r: dict) -> None:
     print("  busy: " + "  ".join(f"{u} {b * 100:.0f}%" for u, b in r["busy"].items()))
     top = max(r["busy"].items(), key=lambda kv: kv[1])
     print(f"  busiest unit: {top[0]} ({top[1] * 100:.0f}%)")
+    if r["operand_fifo"]:
+        f = r["operand_fifo"]
+        print(f"  operand fifo: {f['popped']:,} units, MACs waited {f['stall_cycles']:,} cycles for them")
 
 
 def run_point(settings: dict[str, Any], workloads: list[str], fresh: bool, jobs: int) -> list[dict]:
-    variant = pick_variant(settings)
+    fw = firmware(settings)
+    if fw["decode_only"]:
+        if "prefill" in workloads:
+            print(
+                f"note: {fw['name']} is decode only; prefill skipped",
+                file=sys.stderr,
+            )
+        workloads = [w for w in workloads if w != "prefill"]
+        if not workloads:
+            sys.exit(
+                "error: dynamic quantization is decode only (an 8-token block's int32 outputs do not fit the DTCM)"
+            )
     paths = overlay(settings)
+    for w in workloads:  # build first, one at a time
+        elf_for(fw, w)
     with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(run_reef_perf, variant, w, paths, fresh) for w in workloads]
+        futures = [pool.submit(run_reef_perf, fw, w, paths, fresh) for w in workloads]
         outs = [f.result() for f in futures]
-    return [analyze(variant, w, o, paths) for w, o in zip(workloads, outs)]
+    return [analyze(fw, w, o, paths) for w, o in zip(workloads, outs)]
 
 
 def record_baseline(fresh: bool, jobs: int) -> None:
     """Measures every variant at the M3 target and writes the results to manifest.json."""
     baselines = {}
     for variant, v in MANIFEST["variants"].items():
-        settings = {"dtcm_kb": v["min_dtcm_kb"], "matrix": v["matrix"]}
+        settings = v["settings"]
         for r in run_point(settings, list(MANIFEST["workloads"]), fresh, jobs):
             baselines.setdefault(variant, {})[r["workload"]] = {
                 "cycles": r["cycles"],
                 "kernels": {n: k["cycles"] for n, k in r["kernels"].items()},
                 "elf_sha256": hashlib.sha256(
-                    (ELFS / variant / MANIFEST["workloads"][r["workload"]]["elf"]).read_bytes()
+                    elf_for(firmware(settings), r["workload"]).read_bytes()
                 ).hexdigest(),
             }
             print(f"{variant:<10} {r['workload']:<8} {r['cycles']:>12,} cycles")
@@ -446,19 +555,53 @@ def list_params() -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="hardware parameter")
-    ap.add_argument("--sweep", metavar="NAME=V1,V2,...", help="run one point per value (with the --set values)")
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help="hardware parameter",
+    )
+    ap.add_argument(
+        "--sweep",
+        metavar="NAME=V1,V2,...",
+        help="run one point per value (with the --set values)",
+    )
     ap.add_argument("--workload", choices=["decode", "prefill", "all"], default="all")
     ap.add_argument("--json", type=Path, help="also write the results here")
-    ap.add_argument("--fresh", action="store_true", help="rerun even if a cached result exists")
+    ap.add_argument(
+        "--fresh",
+        action="store_true",
+        help="rerun even if a cached result exists",
+    )
     ap.add_argument("-j", "--jobs", type=int, default=4, help="reef-perf runs at once")
     ap.add_argument("--list", action="store_true", help="list parameters and exit")
     ap.add_argument("--record-baseline", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--list-builds", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     if args.list:
         return list_params()
+    if args.list_builds:  # for build_elfs.sh: variant, ELF, linker script, flags
+        for name, v in MANIFEST["variants"].items():
+            fw = firmware(v["settings"])
+            for wname, w in MANIFEST["workloads"].items():
+                if not (fw["decode_only"] and wname == "prefill"):
+                    print(
+                        "\t".join(
+                            [
+                                name,
+                                w["elf"],
+                                fw["link"],
+                                " ".join(fw["flags"] + w["flags"]),
+                            ]
+                        )
+                    )
+        return
     root = reef_perf_dir()
     check_commit(root)
     if args.record_baseline:
@@ -499,6 +642,8 @@ def main() -> None:
                 f" {r['cycles']:>16,} {pct(r['cycles'], base and base['cycles']):>8}  "
                 f"{limit_text(r['cycles'], r['total']['floors']):<26}"
             )
+        if len(results) < len(workloads):
+            line += " " * 54
         top = max(results[0]["busy"].items(), key=lambda kv: kv[1])
         print(line + f" {top[0]} {top[1] * 100:.0f}%")
     if args.json:

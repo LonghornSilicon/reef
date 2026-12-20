@@ -12,7 +12,7 @@
   },
   "kernel_source": "coral/small_kernels",
   "reef_perf": {
-    "commit": "b9dc6b6",
+    "commit": "0ba8968",
     "configs": [
       "configs/machines/m3.yaml",
       "configs/machines/m3_vme.yaml",
@@ -66,23 +66,39 @@
   "variants": {
     "baseline": {
       "desc": "M3 as built: matrix array, 32 KB DTCM at 0x10000, prefill in 8-token blocks",
-      "matrix": "on",
-      "min_dtcm_kb": 32,
-      "block_tokens": 8,
-      "highmem": false,
-      "link": "coral/runtime/link.ld",
-      "flags": []
+      "settings": {}
     },
     "dtcm64": {
       "desc": "64 KB DTCM: prefill in 16-token blocks (the full 16 rows of a tile, weights read once per 16 tokens). Uses reef_perf --highmem (DTCM at 0x100000)",
-      "matrix": "on",
-      "min_dtcm_kb": 64,
-      "block_tokens": 16,
-      "highmem": true,
-      "link": "coral/dse/link_dtcm64.ld",
-      "flags": [
-        "-DE2E_BLOCK_TOKENS=16"
-      ]
+      "settings": {
+        "dtcm_kb": 64
+      }
+    },
+    "fifo": {
+      "desc": "M3 plus an operand FIFO: the matrix engine reads int4 weights from the DTCM (expanded to int8 on the way in), no vector loads or unpack",
+      "settings": {
+        "matrix_in": "fifo"
+      }
+    },
+    "per_channel": {
+      "desc": "Static per-channel quantization: a Q31 multiplier and a shift per output feature (320 B more per 64-column group)",
+      "settings": {
+        "quant": "per_channel"
+      }
+    },
+    "dynamic": {
+      "desc": "Dynamic quantization: each linear's output range found at run time; K and V static. Decode only",
+      "settings": {
+        "quant": "dynamic"
+      }
+    },
+    "w8a8kv8": {
+      "desc": "int8 weights, activations and KV cache (no int4)",
+      "settings": {
+        "w_bits": 8,
+        "a_bits": 8,
+        "kv_bits": 8
+      }
     }
   },
   "fixed": {
@@ -158,6 +174,126 @@
           "lm_head": 1418506
         },
         "elf_sha256": "0a6c4289f2339a66e6a2dee3bc9a299189ca08fc2f2580429f8ec08bd288d173"
+      }
+    },
+    "fifo": {
+      "decode": {
+        "cycles": 2490614,
+        "kernels": {
+          "embed": 2570,
+          "ln1": 3247,
+          "qkv": 244668,
+          "attention": 203108,
+          "attn_out": 82059,
+          "ln2": 3193,
+          "fc1": 324580,
+          "fc2": 321723,
+          "ln_f": 3195,
+          "lm_head": 1302271
+        },
+        "elf_sha256": "f0fbb664f8193919d048bbe796b49434382bc681f8c42f2786e98e452bbf915e"
+      },
+      "prefill": {
+        "cycles": 4125681,
+        "kernels": {
+          "embed": 39912,
+          "ln1": 76696,
+          "qkv": 583556,
+          "attention": 270708,
+          "attn_out": 214582,
+          "ln2": 76706,
+          "fc1": 829430,
+          "fc2": 693910,
+          "ln_f": 37910,
+          "lm_head": 1302271
+        },
+        "elf_sha256": "13848e16a9c50bb8fe438fa7426c303a85bb8b8f81da8a9e2aa84f71e5d2b8cf"
+      }
+    },
+    "per_channel": {
+      "decode": {
+        "cycles": 2742945,
+        "kernels": {
+          "embed": 2570,
+          "ln1": 3247,
+          "qkv": 272854,
+          "attention": 203108,
+          "attn_out": 91568,
+          "ln2": 3264,
+          "fc1": 362624,
+          "fc2": 345056,
+          "ln_f": 3264,
+          "lm_head": 1455390
+        },
+        "elf_sha256": "c211d8cf3052775e36ed209f62702ca28e3fa13a321a78346558b789fe82dbe3"
+      },
+      "prefill": {
+        "cycles": 4610750,
+        "kernels": {
+          "embed": 39912,
+          "ln1": 76696,
+          "qkv": 683638,
+          "attention": 270708,
+          "attn_out": 244940,
+          "ln2": 76706,
+          "fc1": 954814,
+          "fc2": 769580,
+          "ln_f": 38366,
+          "lm_head": 1455390
+        },
+        "elf_sha256": "fcc090f7f0fa86d411200a4d4319ea622c8a7ba65d6563aaa7e973d3f58e3933"
+      }
+    },
+    "dynamic": {
+      "decode": {
+        "cycles": 2778256,
+        "kernels": {
+          "embed": 2570,
+          "ln1": 3247,
+          "qkv": 276146,
+          "attention": 203108,
+          "attn_out": 94363,
+          "ln2": 3191,
+          "fc1": 372701,
+          "fc2": 355532,
+          "ln_f": 3191,
+          "lm_head": 1464207
+        },
+        "elf_sha256": "f1f7fd29190189e8b4923de5f2746e5d6efbd3c2c4f83ff24134287bdd73cc32"
+      }
+    },
+    "w8a8kv8": {
+      "decode": {
+        "cycles": 4519424,
+        "kernels": {
+          "embed": 2334,
+          "ln1": 2807,
+          "qkv": 449372,
+          "attention": 338515,
+          "attn_out": 150442,
+          "ln2": 2773,
+          "fc1": 596578,
+          "fc2": 585562,
+          "ln_f": 2785,
+          "lm_head": 2388256
+        },
+        "elf_sha256": "2d72175fb26311088484eef51d6601795d26565c0ec99525e878187dfac07e9b"
+      },
+      "prefill": {
+        "cycles": 7052463,
+        "kernels": {
+          "embed": 36172,
+          "ln1": 74684,
+          "qkv": 1055986,
+          "attention": 247246,
+          "attn_out": 372048,
+          "ln2": 74478,
+          "fc1": 1456322,
+          "fc2": 1309872,
+          "ln_f": 37143,
+          "lm_head": 2388512
+        },
+        "elf_sha256": "1a28c56a79cdace7f10bb9862af476d1853ba54d3b2bbbd7a3bb01b59b4f1f32"
       }
     }
   }

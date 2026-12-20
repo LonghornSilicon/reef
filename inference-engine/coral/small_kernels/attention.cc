@@ -42,6 +42,7 @@ static void attend_row(uint32_t block, const uint8_t* key_packed,
                        const uint8_t* value_packed, uint32_t query_pos,
                        bool local) {
     Softmax& state = dtcm.scratch.softmax;
+#if E2E_A_BITS == 4 && E2E_KV_BITS == 4
     const auto* q_words = reinterpret_cast<const uint32_t*>(state.q_head);
     vint16m2_t partial0 = __riscv_vmv_v_x_i16m2(0, 16);
     vint16m2_t partial1 = partial0;
@@ -68,6 +69,36 @@ static void attend_row(uint32_t block, const uint8_t* key_packed,
                               __riscv_vadd_vv_i16m2(partial2, partial3, 16),
                               16),
         16);
+#else
+    // Wider types: each product fits int16, their sum needs int32.
+    const auto* q = state.q_head;
+    vint32m4_t sum0 = splat(0);
+    vint32m4_t sum1 = sum0;
+    auto add = [](vint32m4_t sum, vint8m1_t keys, int8_t dim) {
+        return __riscv_vwadd_wv_i32m4(
+            sum, __riscv_vwmul_vx_i16m2(keys, dim, 16), 16);
+    };
+    constexpr uint32_t kKeyRows16 = kKvBytes / 16; // stored rows of 16 keys
+    for (uint32_t row = 0; row < kKeyRows16; row += 2) {
+        const vint8m2_t keys = __riscv_vreinterpret_v_u8m2_i8m2(
+            __riscv_vle8_v_u8m2(key_packed + row * 16, 32));
+#if E2E_KV_BITS == 8
+        sum0 = add(sum0, __riscv_vget_v_i8m2_i8m1(keys, 0), q[row]);
+        sum1 = add(sum1, __riscv_vget_v_i8m2_i8m1(keys, 1), q[row + 1]);
+#else
+        const vint8m2_t low = __riscv_vsra_vx_i8m2(
+            __riscv_vsll_vx_i8m2(keys, 4, 32), 4, 32);
+        const vint8m2_t high = __riscv_vsra_vx_i8m2(keys, 4, 32);
+        sum0 = add(sum0, __riscv_vget_v_i8m2_i8m1(low, 0), q[row]);
+        sum1 = add(sum1, __riscv_vget_v_i8m2_i8m1(low, 1), q[row + 1]);
+        sum0 = add(sum0, __riscv_vget_v_i8m2_i8m1(high, 0),
+                   q[row + kKeyRows16]);
+        sum1 = add(sum1, __riscv_vget_v_i8m2_i8m1(high, 1),
+                   q[row + kKeyRows16 + 1]);
+#endif
+    }
+    const vint32m4_t raw = __riscv_vadd_vv_i32m4(sum0, sum1, 16);
+#endif
     // Key positions of this block's 16 lanes; visible: oldest <= key <= query.
     const vuint32m4_t key_pos =
         __riscv_vadd_vx_u32m4(__riscv_vid_v_u32m4(16), block * 16, 16);
@@ -96,6 +127,17 @@ static void attend_row(uint32_t block, const uint8_t* key_packed,
                         16);
     state.row_max[0] = m_new;
     state.row_sum[0] = ((state.row_sum[0] * alpha) >> 8) + prob_sum;
+#if E2E_KV_BITS == 8
+    vint32m8_t block_out = __riscv_vmv_v_x_i32m8(0, kHeadDim);
+    for (uint32_t key = 0; key < 16; ++key) {
+        const vint8m2_t value = __riscv_vreinterpret_v_u8m2_i8m2(
+            __riscv_vle8_v_u8m2(value_packed + key * kHeadDim, kHeadDim));
+        block_out = __riscv_vwadd_wv_i32m8(
+            block_out,
+            __riscv_vwmulsu_vx_i16m4(value, state.probs[key], kHeadDim),
+            kHeadDim);
+    }
+#else
     const auto* u_words = reinterpret_cast<const uint32_t*>(state.probs);
     vint16m4_t pv0 = __riscv_vmv_v_x_i16m4(0, kHeadDim);
     vint16m4_t pv1 = pv0;
@@ -119,6 +161,7 @@ static void attend_row(uint32_t block, const uint8_t* key_packed,
     }
     const vint32m8_t block_out = __riscv_vsext_vf2_i32m8(
         __riscv_vadd_vv_i16m4(pv0, pv1, kHeadDim), kHeadDim);
+#endif
     const vint32m8_t scaled = __riscv_vsra_vx_i32m8(
         __riscv_vmul_vx_i32m8(__riscv_vle32_v_i32m8(state.out_acc, kHeadDim),
                               alpha, kHeadDim),
@@ -207,18 +250,18 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
                                      ? (start_pos + 1 - kLocalWindow) >> 4
                                      : 0;
     const uint32_t key_base =
-        kKeyCache + layer * kNumHeads * kKvBlocks * kKvPacked;
+        kKeyCache + layer * kNumHeads * kKvBlocks * kKvBytes;
     const uint32_t value_base =
-        kValueCache + layer * kNumHeads * kKvBlocks * kKvPacked;
+        kValueCache + layer * kNumHeads * kKvBlocks * kKvBytes;
     auto issue = [&](uint32_t head, uint32_t start_block, uint32_t buf) {
         const uint32_t count = (tail_block + 1 - start_block) < kKvChunk
                                    ? tail_block + 1 - start_block
                                    : kKvChunk;
-        const uint32_t offset = (head * kKvBlocks + start_block) * kKvPacked;
+        const uint32_t offset = (head * kKvBlocks + start_block) * kKvBytes;
         dma(key_base + offset, addr(dtcm.shared.attn.kv_buf[buf][0]),
-            count * kKvPacked);
+            count * kKvBytes);
         dma(value_base + offset, addr(dtcm.shared.attn.kv_buf[buf][1]),
-            count * kKvPacked);
+            count * kKvBytes);
     };
     uint32_t head = 0;
     uint32_t start_block = first_block;
@@ -254,12 +297,16 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
         for (uint32_t block = start_block;
              block <= tail_block && block < start_block + kKvChunk; ++block) {
             uint8_t* key_packed = dtcm.shared.attn.kv_buf[buf][0] +
-                                  (block - start_block) * kKvPacked;
+                                  (block - start_block) * kKvBytes;
             uint8_t* value_packed = dtcm.shared.attn.kv_buf[buf][1] +
-                                    (block - start_block) * kKvPacked;
+                                    (block - start_block) * kKvBytes;
+            const bool tail = block == tail_block;
+#if E2E_KV_BITS == 8 // int8 blocks are used in place
+            int8_t* key_block = reinterpret_cast<int8_t*>(key_packed);
+            uint8_t* value_block = value_packed;
+#else
             int8_t* key_block = dtcm.shared.attn.key_block;
             uint8_t* value_block = dtcm.shared.attn.value_block;
-            const bool tail = block == tail_block;
             // Decode attends from the packed block; only the tail block is
             // unpacked, to insert the new token.
             if (tokens != 1 || tail) {
@@ -267,6 +314,7 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
                 unpack_i4(value_packed, reinterpret_cast<int8_t*>(value_block),
                           kKvPacked);
             }
+#endif
             if (tail) { // insert the new tokens at positions tail_col..
                 for (uint32_t j = 0; j < kHeadDim; ++j) {
                     __riscv_vse8_v_i8m1(
@@ -289,7 +337,7 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
             if (tokens == 1) {
                 // Repack the tail block first and attend from it: pack and
                 // unpack are exact inverses on int4 values.
-                if (tail) {
+                if (tail && E2E_KV_BITS == 4) {
                     pack_i4(key_block, key_packed, kKvPacked);
                     pack_i4(reinterpret_cast<const int8_t*>(value_block),
                             value_packed, kKvPacked);
@@ -298,16 +346,16 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
             } else {
                 attend_block(head, block, reinterpret_cast<uint8_t*>(key_block),
                              value_block, tokens, start_pos, local);
-                if (tail) {
+                if (tail && E2E_KV_BITS == 4) {
                     pack_i4(key_block, key_packed, kKvPacked);
                     pack_i4(reinterpret_cast<const int8_t*>(value_block),
                             value_packed, kKvPacked);
                 }
             }
             if (tail) { // write the newest block back
-                const uint32_t offset = (head * kKvBlocks + block) * kKvPacked;
-                dma(addr(key_packed), key_base + offset, kKvPacked);
-                dma(addr(value_packed), value_base + offset, kKvPacked);
+                const uint32_t offset = (head * kKvBlocks + block) * kKvBytes;
+                dma(addr(key_packed), key_base + offset, kKvBytes);
+                dma(addr(value_packed), value_base + offset, kKvBytes);
             }
         }
         if (start_block + kKvChunk >
@@ -325,7 +373,7 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
                     // Dims down column 0 of normed (rows kBlockTokens apart).
                     __riscv_vsse8_v_i8m1(
                         dtcm.normed + (head * kHeadDim + dim0) * kBlockTokens,
-                        kBlockTokens, to_i4(out),
+                        kBlockTokens, to_act(out),
                         kHeadDim - dim0 < 16 ? kHeadDim - dim0 : 16);
                 }
             } else { // block of tokens: out_acc[dim][token], row_sum per token
@@ -345,7 +393,7 @@ void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos) {
                         __riscv_vmul_vv_i32m4(out_row, recip, 16), 20, 16);
                     __riscv_vse8_v_i8m1(dtcm.normed + (head * kHeadDim + j) *
                                                           kBlockTokens,
-                                        to_i4(out_row), kBlockTokens);
+                                        to_act(out_row), kBlockTokens);
                 }
             }
         }

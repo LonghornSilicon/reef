@@ -24,6 +24,23 @@ The shape is set by `E2E_HIDDEN`, `E2E_LAYERS`, `E2E_VOCAB`,
 config #92; config #16 (5.85M) builds with `-DE2E_HIDDEN=256 -DE2E_LAYERS=6
 -DE2E_VOCAB=4096`.
 
+## Variants
+
+Flags for `coral/dse` (`npu.hpp` explains each). With none set the firmware
+is the W4A4KV4 firmware described here, byte for byte.
+
+- `E2E_W_BITS`, `E2E_A_BITS`, `E2E_KV_BITS` (4 or 8): weights, embeddings and
+  LayerNorm parameters; activations; KV cache. int8 weights skip the unpack and
+  use `mac4`; int8 activations widen the sums that int4 kept in int16
+  (decode attention, the decode LayerNorm mean).
+- `E2E_QUANT`: 0 static (one shift), 1 per channel (a multiplier and a shift
+  per output feature, after each group's biases), 2 dynamic (decode only:
+  each linear's int32 outputs are kept, their largest magnitude sets the
+  scale; residual outputs are scaled after the residual add; K and V stay
+  static).
+- `E2E_MATRIX_FIFO`: `mac4_fifo` takes weights from the matrix engine's DTCM
+  operand FIFO (assumed hardware) instead of vector registers.
+
 ## How int4 is handled
 
 Zvt multiplies int8 only, so int4 is a storage format, unpacked on the vector

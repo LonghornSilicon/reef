@@ -41,6 +41,10 @@ struct Mailbox {
 __attribute__((section(".mailbox"), used)) Mailbox mailbox = {
     E2E_START_POS ? E2E_START_POS : E2E_PROMPT, E2E_NEW_TOKENS, 0, {}};
 
+static_assert(!kDynamic || (E2E_START_POS && E2E_NEW_TOKENS),
+              "dynamic quantization is decode only: a block's int32 outputs do "
+              "not fit the DTCM");
+
 Dtcm npu::dtcm;
 
 namespace {
@@ -53,7 +57,7 @@ void layers(uint32_t tokens, uint32_t start_pos) {
         linear(base + kQueryOffset, kHidden, kHidden, dtcm.normed, tokens,
                kFeatureMajor, dtcm.shared.attn.query);
         linear(base + kKeyOffset, kHidden, kHidden, dtcm.normed, tokens,
-               kFeatureMajor, dtcm.shared.attn.key);
+               kKeyMode, dtcm.shared.attn.key);
         linear(base + kValueOffset, kHidden, kHidden, dtcm.normed, tokens,
                kValueRows, reinterpret_cast<int8_t*>(dtcm.shared.attn.value));
         mark(); // qkv

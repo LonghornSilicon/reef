@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Rebuilds every firmware variant x workload listed in manifest.json from the
+# Rebuilds every firmware variant x workload listed in manifest.json (run.py
+# composes the flags from each variant's settings) from the
 # kernel sources (coral/small_kernels) into coral/dse/elfs/<variant>/, then
 # measures each at the M3 target and writes the baselines into manifest.json.
 # Run after any kernel change and commit the ELFs with the manifest.
@@ -12,14 +13,7 @@ dse="$(cd "$(dirname "$0")" && pwd)"
 engine="$(cd "$dse/../.." && pwd)"
 cd "$engine"
 
-builds="$(python3 - "$dse/manifest.json" <<'PY'
-import json, sys
-m = json.load(open(sys.argv[1]))
-for vname, v in m["variants"].items():
-    for wname, w in m["workloads"].items():
-        print("\t".join([vname, w["elf"], v["link"], " ".join(v["flags"] + w["flags"])]))
-PY
-)"
+builds="$(python3 "$dse/run.py" --list-builds)"
 
 while IFS=$'\t' read -r variant elf link flags; do
     out="build/dse_elfs/$variant/${elf%.elf}"
