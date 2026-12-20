@@ -49,7 +49,11 @@ struct Dtcm {
         } embed;
     } shared;
     union {
+#if E2E_MATRIX_FIFO // the weights go to the matrix engine; only trailers here
+        uint8_t weights[2][kTrailerBytes];
+#else
         uint8_t weights[2][kChunkBytes + kTrailerBytes]; // chunks (+ trailer)
+#endif
         Softmax softmax;
     } scratch;
     int32_t act_sum[16];
@@ -114,9 +118,6 @@ E2E_INLINE void mark() { (void)mcycle(); }
 // Turns on matrix state and fills the exp and GeLU tables.
 E2E_INLINE void init_tables() {
     asm volatile("csrs mstatus, %0" ::"r"(1U << 29)); // matrix state on
-#if E2E_MATRIX_FIFO
-    stream_init();
-#endif
 #if E2E_QUANT == 2
     dtcm.residual_scale = 1 << kRequantShift;
 #endif

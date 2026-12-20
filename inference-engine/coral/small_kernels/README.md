@@ -38,8 +38,9 @@ is the W4A4KV4 firmware described here, byte for byte.
   each linear's int32 outputs are kept, their largest magnitude sets the
   scale; residual outputs are scaled after the residual add; K and V stay
   static).
-- `E2E_MATRIX_FIFO`: `mac4_fifo` takes weights from the matrix engine's DTCM
-  operand FIFO (assumed hardware) instead of vector registers.
+- `E2E_MATRIX_FIFO`: the DMA sends weights from flash straight into the matrix
+  engine's weight stream (assumed hardware, the link study's design) and
+  `mac4_fifo` takes them from there instead of vector registers.
 
 ## How int4 is handled
 

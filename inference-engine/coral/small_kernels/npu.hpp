@@ -57,9 +57,10 @@ namespace npu {
 //                  stored after each weight group's biases
 //                2 dynamic: each linear output's range is found at run time
 //                  (decode only; K and V stay static, see linear.cc)
-//   E2E_MATRIX_FIFO  1: the matrix engine reads weights from the DTCM through
-//                  an operand FIFO, not through vector registers (assumed
-//                  hardware: reef-perf memory/OperandStream.h)
+//   E2E_MATRIX_FIFO  1: weights go from flash straight into a FIFO in the
+//                  matrix engine, not through the DTCM and vector registers
+//                  (assumed hardware: the link study's weight stream, reef-perf
+//                  memory/OperandStream.h)
 #ifndef E2E_W_BITS
 #define E2E_W_BITS 4
 #endif
@@ -180,19 +181,9 @@ E2E_INLINE void dma(uint32_t src, uint32_t dst, uint32_t len) {
 E2E_INLINE void dma_wait() {
     (void)reinterpret_cast<volatile uint32_t*>(0x40000000)[4];
 }
-// The matrix engine's operand FIFO: stream_init sets what every stream_go
-// uses, one weight chunk cut into 64-value units (one MAC's B operand).
-// There is no completion register. A chunk's buffer is refilled only after the
-// next chunk has arrived, and the refill writes it front to back while at most
-// the last few units are still to be read.
-E2E_INLINE void stream_init() {
-    auto* regs = reinterpret_cast<volatile uint32_t*>(0x40000020);
-    regs[0] = kChunkBytes;
-    regs[1] = 64 * E2E_W_BITS / 8;
-}
-E2E_INLINE void stream_go(const void* chunk) {
-    reinterpret_cast<volatile uint32_t*>(0x40000020)[2] = addr(chunk);
-}
+// The weight stream: a DMA to this window goes into the matrix engine's FIFO,
+// one 64-value unit (one MAC's B operand) per 64 int8 or 32 int4 bytes.
+constexpr uint32_t kStreamWindow = E2E_W_BITS == 8 ? 0x50000000 : 0x52000000;
 
 // ---- Zvt (CoralNPU matrix extension v0.4) ----------------------------------
 // Encodings: reef-perf/microbenchmarks/matrix/zvt.inc. The accumulator is
@@ -405,7 +396,7 @@ E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
 }
 
 // One chunk of 32 weight rows (E2E_MATRIX_FIFO): B = v25 means the next 64
-// values of the operand FIFO, so only the activations are loaded. Weights are
+// values of the weight stream, so only the activations are loaded. Weights are
 // stored in MAC order: 4 rows x 16 columns for each accumulator in turn. The
 // activations of step s + 2 load right after the MACs of step s, into the
 // registers those MACs used.

@@ -6,7 +6,7 @@
     run.py --set vec_scale=4                 # 4x vector engine (bundle)
     run.py --set dtcm_kb=64                  # picks the dtcm64 firmware
     run.py --sweep flash_bw=1,2,4,8 --workload decode
-    run.py --set matrix_in=fifo --sweep fifo_depth=2,4,8,16
+    run.py --set matrix_in=flash_fifo --sweep flash_bw=1,2,4,8
     run.py --set quant=per_channel --set w_bits=8 --set a_bits=8
     run.py --list                            # every parameter and its default
 
@@ -120,8 +120,8 @@ def firmware(settings: dict[str, Any]) -> dict[str, Any]:
         sys.exit("error: matrix=off (vector only) is not built yet")
     matrix_in, quant = str(get("matrix_in")), str(get("quant"))
     schemes = {"static": 0, "per_channel": 1, "dynamic": 2}
-    if matrix_in not in ("regs", "fifo"):
-        sys.exit("error: matrix_in must be regs or fifo")
+    if matrix_in not in ("regs", "flash_fifo"):
+        sys.exit("error: matrix_in must be regs or flash_fifo")
     if quant not in schemes:
         sys.exit(f"error: quant must be one of {', '.join(schemes)}")
     bits = {k: int(get(k)) for k in ("w_bits", "a_bits", "kv_bits")}
@@ -129,12 +129,12 @@ def firmware(settings: dict[str, Any]) -> dict[str, Any]:
         if v not in (4, 8):
             sys.exit(f"error: {k} must be 4 or 8 (the matrix engine multiplies int8)")
     big = int(get("dtcm_kb")) >= 64
-    parts = (["dtcm64"] if big else []) + (["fifo"] if matrix_in == "fifo" else [])
+    parts = (["dtcm64"] if big else []) + (["flash_fifo"] if matrix_in == "flash_fifo" else [])
     parts += [] if quant == "static" else [quant]
     if bits != {"w_bits": 4, "a_bits": 4, "kv_bits": 4}:
         parts.append("w{w_bits}a{a_bits}kv{kv_bits}".format(**bits))
     flags = ["-DE2E_BLOCK_TOKENS=16"] if big else []
-    flags += ["-DE2E_MATRIX_FIFO=1"] if matrix_in == "fifo" else []
+    flags += ["-DE2E_MATRIX_FIFO=1"] if matrix_in == "flash_fifo" else []
     flags += [f"-DE2E_QUANT={schemes[quant]}"] if quant != "static" else []
     flags += [f"-DE2E_{k[:-5].upper()}_BITS={v}" for k, v in bits.items() if v != 4]
     return {
@@ -147,7 +147,7 @@ def firmware(settings: dict[str, Any]) -> dict[str, Any]:
         "decode_only": quant == "dynamic",
         "bits": bits,
         "trailer": 256 + (320 if quant == "per_channel" else 0),
-        "sim": {"top.matrix.params.mtx_stream_b": True} if matrix_in == "fifo" else {},
+        "sim": {"top.matrix.params.mtx_stream_b": True} if matrix_in == "flash_fifo" else {},
     }
 
 
@@ -195,11 +195,6 @@ def overlay(settings: dict[str, Any]) -> dict[str, Any]:
             paths[name] = value
             continue
         spec = PARAMS["params"][name]
-        need = spec.get("needs")
-        if need:
-            key, want = need.split("=")
-            if str(settings.get(key, PARAMS["params"][key]["default"])) != want:
-                sys.exit(f"error: {name} needs {need}")
         if spec.get("firmware"):
             continue
         if "index" in spec:
@@ -394,7 +389,7 @@ def analyze(fw: dict, workload: str, out: Path, paths: dict[str, Any]) -> dict:
     fifo = data.get("operand_fifo")
     if fifo and (fifo["underflows"] or fifo["pushed"] != fifo["popped"]):
         sys.exit(
-            f"error: operand FIFO pushed {fifo['pushed']}, popped {fifo['popped']}, "
+            f"error: weight FIFO pushed {fifo['pushed']}, popped {fifo['popped']}, "
             f"{fifo['underflows']} underflows ({out}); the firmware and the FIFO disagree"
         )
     final = parse_final_config(out / "final.yaml")
@@ -501,7 +496,10 @@ def report(r: dict) -> None:
     print(f"  busiest unit: {top[0]} ({top[1] * 100:.0f}%)")
     if r["operand_fifo"]:
         f = r["operand_fifo"]
-        print(f"  operand fifo: {f['popped']:,} units, MACs waited {f['stall_cycles']:,} cycles for them")
+        print(
+            f"  weight fifo: {f['popped']:,} units, MACs waited {f['stall_cycles']:,} cycles "
+            f"for them, at most {f['max_held']:,} held ({f['max_held'] * 64:,} B)"
+        )
 
 
 def run_point(settings: dict[str, Any], workloads: list[str], fresh: bool, jobs: int) -> list[dict]:

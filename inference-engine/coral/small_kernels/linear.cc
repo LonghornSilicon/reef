@@ -1,7 +1,7 @@
 // Linear layer on the Zvt matrix unit, weights streamed from flash by DMA.
 // int4 weights are unpacked into the B operand registers inside the MAC loop;
-// int8 weights load straight into them. With E2E_MATRIX_FIFO the matrix engine
-// takes both from the DTCM itself (npu.hpp).
+// int8 weights load straight into them. With E2E_MATRIX_FIFO the DMA sends them
+// to the matrix engine's weight stream instead (npu.hpp).
 
 #include "common.hpp"
 
@@ -17,6 +17,22 @@ struct WeightStream {
     uint32_t chunks; // chunks per group
     uint32_t buf;    // DTCM buffer it goes to
 
+#if E2E_MATRIX_FIFO
+    // A chunk goes to the weight stream; a group's trailer goes to the DTCM,
+    // ahead of its chunks: the channel runs transfers in order, so the
+    // trailer is in once the group's last MAC has its weights.
+    void issue() {
+        if (chunk == 0) {
+            dma(src + chunks * kChunkBytes, addr(dtcm.scratch.weights[buf]),
+                kTrailerBytes);
+            buf ^= 1;
+        }
+        dma(src, kStreamWindow, kChunkBytes);
+        const bool last = chunk == chunks - 1;
+        src += kChunkBytes + (last ? kTrailerBytes : 0);
+        chunk = last ? 0 : chunk + 1;
+    }
+#else
     void issue() {
         const bool last = chunk == chunks - 1;
         const uint32_t len = kChunkBytes + (last ? kTrailerBytes : 0);
@@ -25,6 +41,7 @@ struct WeightStream {
         chunk = last ? 0 : chunk + 1;
         buf ^= 1;
     }
+#endif
 };
 
 // One int32 slice of an accumulator, as the true sum: mac4_i4 accumulates 16 x
@@ -225,7 +242,18 @@ void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
     const uint32_t groups = out_dim / 64;
     WeightStream stream = {weights, 0, chunks, 0};
     stream.issue();
+#if E2E_MATRIX_FIFO
+    // Two chunks in flight and no waits: each MAC waits for its own weights.
+    const uint32_t total = groups * chunks;
+    uint32_t issued = 1;
+    if (total > 1) {
+        stream.issue();
+        issued = 2;
+    }
+#endif
+#if !E2E_MATRIX_FIFO
     uint32_t buf = 0;
+#endif
 #if E2E_QUANT == 2
     const bool dynamic =
         mode == kFeatureMajor || mode == kGelu || mode == kResidual;
@@ -234,16 +262,22 @@ void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
 #endif
     for (uint32_t group = 0; group < groups; ++group) {
         for (uint32_t chunk = 0; chunk < chunks; ++chunk) {
+#if E2E_MATRIX_FIFO
+            if (issued < total) {
+                stream.issue();
+                ++issued;
+            }
+#else
             dma_wait();
             if (group + 1 < groups || chunk + 1 < chunks) {
                 stream.issue();
             }
+#endif
             if (chunk == 0) {
                 vtzero(true);
             }
             const int8_t* a_rows = act + chunk * kChunkRows * kBlockTokens;
 #if E2E_MATRIX_FIFO
-            stream_go(dtcm.scratch.weights[buf]);
             config_int8(tokens);
             mac4_fifo(a_rows);
 #elif E2E_W_BITS == 8
@@ -253,11 +287,18 @@ void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
 #else
             mac4_i4(a_rows, dtcm.scratch.weights[buf], tokens);
 #endif
+#if !E2E_MATRIX_FIFO
             buf ^= 1;
+#endif
         }
+#if E2E_MATRIX_FIFO // trailers alternate between the two buffers by group
+        const auto* trailer =
+            reinterpret_cast<const Trailer*>(dtcm.scratch.weights[group & 1]);
+#else
         // The group's last chunk is in buffer buf ^ 1, its trailer after it.
         const auto* trailer = reinterpret_cast<const Trailer*>(
             dtcm.scratch.weights[buf ^ 1] + kChunkBytes);
+#endif
         for (uint32_t acc = 0; acc < 4; ++acc) {
 #if E2E_QUANT == 2
             if (dynamic) {

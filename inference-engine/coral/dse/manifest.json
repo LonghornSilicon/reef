@@ -12,7 +12,7 @@
   },
   "kernel_source": "coral/small_kernels",
   "reef_perf": {
-    "commit": "0ba8968",
+    "commit": "1669e01",
     "configs": [
       "configs/machines/m3.yaml",
       "configs/machines/m3_vme.yaml",
@@ -74,10 +74,10 @@
         "dtcm_kb": 64
       }
     },
-    "fifo": {
-      "desc": "M3 plus an operand FIFO: the matrix engine reads int4 weights from the DTCM (expanded to int8 on the way in), no vector loads or unpack",
+    "flash_fifo": {
+      "desc": "M3 plus the link study's weight stream: the DMA sends int4 weights from flash straight into a FIFO in the matrix engine (expanded to int8 on the way in); no DTCM copy, vector loads or unpack",
       "settings": {
-        "matrix_in": "fifo"
+        "matrix_in": "flash_fifo"
       }
     },
     "per_channel": {
@@ -176,38 +176,38 @@
         "elf_sha256": "0a6c4289f2339a66e6a2dee3bc9a299189ca08fc2f2580429f8ec08bd288d173"
       }
     },
-    "fifo": {
+    "flash_fifo": {
       "decode": {
-        "cycles": 2490614,
+        "cycles": 2413303,
         "kernels": {
           "embed": 2570,
           "ln1": 3247,
-          "qkv": 244668,
+          "qkv": 237067,
           "attention": 203108,
-          "attn_out": 82059,
-          "ln2": 3193,
-          "fc1": 324580,
-          "fc2": 321723,
+          "attn_out": 79102,
+          "ln2": 3189,
+          "fc1": 314718,
+          "fc2": 309502,
           "ln_f": 3195,
-          "lm_head": 1302271
+          "lm_head": 1257605
         },
-        "elf_sha256": "f0fbb664f8193919d048bbe796b49434382bc681f8c42f2786e98e452bbf915e"
+        "elf_sha256": "0c98f1525099a9171472e498ab84fc951b967a14552ae575fcdb8337540ff52f"
       },
       "prefill": {
-        "cycles": 4125681,
+        "cycles": 3872859,
         "kernels": {
-          "embed": 39912,
-          "ln1": 76696,
-          "qkv": 583556,
-          "attention": 270708,
-          "attn_out": 214582,
-          "ln2": 76706,
-          "fc1": 829430,
-          "fc2": 693910,
-          "ln_f": 37910,
-          "lm_head": 1302271
+          "embed": 39910,
+          "ln1": 76456,
+          "qkv": 523562,
+          "attention": 270668,
+          "attn_out": 194070,
+          "ln2": 75894,
+          "fc1": 741854,
+          "fc2": 654870,
+          "ln_f": 37970,
+          "lm_head": 1257605
         },
-        "elf_sha256": "13848e16a9c50bb8fe438fa7426c303a85bb8b8f81da8a9e2aa84f71e5d2b8cf"
+        "elf_sha256": "8811b1753baf9f6683db010b907d226c385d05791ababb8888704668a61b0d5c"
       }
     },
     "per_channel": {
