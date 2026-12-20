@@ -25,6 +25,7 @@ set(REEF_PERF_TESTS
     memory/DmaTest
     memory/HostTest
     memory/MemTimingTest
+    memory/OperandStreamTest
     memory/TcmTest
     vector/VectorTest
 )

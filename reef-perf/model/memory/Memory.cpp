@@ -37,6 +37,8 @@ Memory::Memory(sparta::TreeNode *Node, const MemoryParameterSet *Params)
             return nullptr;
           },
           Params->dma_queue_depth),
+      Stream(DTCM, Params->fifo_depth, Params->fifo_beat_bytes,
+             Params->fifo_setup_cycles),
       TheHost(Params->host_boot, Params->host_boot_data,
               Params->host_setup_cycles, Params->host_cycles_per_byte) {}
 
@@ -97,7 +99,9 @@ MemResponse Memory::access(const MemRequest &Request) {
   const Cycle Arrive = Response.Start + Response.Latency;
   for (const MemAccess &Access : Request.Accesses) {
     const uint32_t Offset = Access.Addr - DmaRegs.Start;
-    if (Access.IsStore) {
+    if (Access.IsStore && Offset >= StreamLen) {
+      Stream.writeRegister(Offset, Access.Value, Arrive);
+    } else if (Access.IsStore) {
       // A GO into a full queue holds the e-bus until the DMA takes it.
       const Cycle Accept = DMA.writeRegister(Offset, Access.Value, Arrive);
       if (Accept > Arrive) {

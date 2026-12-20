@@ -192,6 +192,17 @@ inline ExecTarget getExecTarget(const Inst &I) {
   return ExecTarget::Scalar;
 }
 
+/// The matrix engine's way to its DTCM operand FIFO
+/// (memory/OperandStream.h).
+class OperandStreamInterface {
+public:
+  virtual ~OperandStreamInterface() = default;
+
+  /// Takes the next unit (one MAC's B operand) for a MAC that could start at
+  /// \p At. \returns the first cycle from \p At on that the unit is there.
+  virtual Cycle pop(Cycle At) = 0;
+};
+
 } // namespace reef_perf
 
 #endif // REEF_PERF_COMMON_INTERFACES_H

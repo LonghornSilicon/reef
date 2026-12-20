@@ -43,11 +43,12 @@ struct LoadSegment {
   uint32_t FileBytes = 0; ///< Bytes copied from the file.
 };
 
-/// \returns the DMA's register block (memory/Dma.h): external, so its
+/// \returns the register block of the DMA (memory/Dma.h) and of the operand
+/// stream (memory/OperandStream.h, from 0x20): external, so its
 /// stores and loads go out through the e-bus. Not in M3; the address is an
 /// assumption, outside the M3 testbench's memory (0x20000000, 4 MB).
 inline MemoryRegion getDmaRegsRegion() {
-  return {0x40000000, 0x20, RegionKind::External};
+  return {0x40000000, 0x40, RegionKind::External};
 }
 
 /// \returns the M3 verification testbench's external memory: 4 MB at

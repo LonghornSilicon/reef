@@ -79,6 +79,7 @@ Matrix::Matrix(sparta::TreeNode *Node, const MatrixParameterSet *Params)
       LsuFifoEntries(
           atLeastOne(Params->mtx_lsu_fifo_entries, "mtx_lsu_fifo_entries")),
       CtrlWaitsForDrain(Params->mtx_ctrl_waits_for_array_drain),
+      StreamB(Params->mtx_stream_b),
       AreaPerPe(Params->mtx_area_per_pe_um2),
       TileStorageArea(Params->mtx_tile_storage_area_um2),
       EnergyPerMac(Params->mtx_energy_per_mac_pj),
@@ -124,12 +125,27 @@ uint32_t Matrix::getUops(const Inst &I) {
   return 0;
 }
 
+/// The B base register that stands for the operand FIFO.
+static constexpr unsigned StreamReg = 25;
+
+bool Matrix::takesStream(const Inst &I) const {
+  if (!StreamB || I.Mtx.Op != MatrixOp::Mac)
+    return false;
+  for (RegId Reg : I.Srcs)
+    if (Reg.getFile() == RegFile::V && Reg.getIndex() == StreamReg)
+      return true;
+  return false;
+}
+
 Cycle Matrix::getVectorSourcesReady(const Inst &I) const {
   Cycle Ready = 0;
+  const bool FromStream = takesStream(I);
   for (RegId Reg : I.Srcs) {
     if (Reg.getFile() != RegFile::V)
       continue;
     unsigned Idx = Reg.getIndex();
+    if (FromStream && Idx >= StreamReg)
+      continue; // B comes from the FIFO.
     Ready = std::max(Ready, OwnVReady.at(Idx));
     if (VectorRegs)
       Ready = std::max(Ready, VectorRegs->getRegisterReady(Idx));
@@ -328,6 +344,10 @@ void Matrix::executeInst(const InstRef &I) {
   // tile-load pop behind it comes at 14 (waveform of tile_load_behind_mac).
   if (UsesCtrl && CtrlWaitsForDrain)
     Earliest = std::max(Earliest, ArrayDrain + 1);
+  if (takesStream(*I)) {
+    sparta_assert(Stream, "the operand FIFO was not connected");
+    Earliest = Stream->pop(Earliest);
+  }
   Cycle Start = Earliest;
   Cycle Done = Earliest;
   uint64_t SliceSubtiles =

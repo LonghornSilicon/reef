@@ -68,6 +68,7 @@ add_library(reef_perf_core STATIC
     model/memory/Host.cpp
     model/memory/MemTiming.cpp
     model/memory/Memory.cpp
+    model/memory/OperandStream.cpp
     model/memory/Tcm.cpp
 
     model/ReefSim.cpp

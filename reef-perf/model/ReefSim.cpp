@@ -149,6 +149,8 @@ void ReefSim::bindTree_() {
   VectorModule.getUnit()->setLsu(CoreModule.getVectorLsu());
   MatrixModule.getUnit()->setLsu(CoreModule.getVectorLsu());
   MatrixModule.getUnit()->setVectorRegisters(VectorModule.getUnit());
+  MatrixModule.getUnit()->setOperandStream(
+      &MemoryModule.getUnit()->getOperandStream());
   CoreModule.setInstBuffer(FrontendModule.getUnit());
 }
 
@@ -283,6 +285,14 @@ void ReefSim::writeJSON(std::ostream &OS) const {
     }
   }
   OS << "\n  },\n";
+  // Only when used, so the golden files keep their keys.
+  const OperandStreamStats &Fifo =
+      MemoryModule.getUnit()->getOperandStream().getStats();
+  if (Fifo.Pushed != 0 || Fifo.Underflows != 0)
+    OS << "  \"operand_fifo\": {\"pushed\": " << Fifo.Pushed
+       << ", \"popped\": " << Fifo.Popped << ", \"bytes\": " << Fifo.Bytes
+       << ", \"underflows\": " << Fifo.Underflows
+       << ", \"stall_cycles\": " << Fifo.StallCycles << "},\n";
   writeMatrix(OS, *MatrixModule.getUnit());
   OS << "}\n";
 }

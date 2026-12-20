@@ -85,6 +85,9 @@ public:
     PARAMETER(uint32_t, mtx_complete_latency, 1,
               "Cycles from the result being written to the core seeing the "
               "instruction complete")
+    PARAMETER(bool, mtx_stream_b, false,
+              "MACs with B = v25 take B from the DTCM operand FIFO, not from "
+              "vector registers (assumption, not in the RTL)")
     // Compute fabric (MatrixFabric).
     PARAMETER(uint32_t, mtx_num_arrays, 1, "Independent MAC arrays")
     PARAMETER(uint32_t, mtx_pe_rows, 8, "PE rows per array")
@@ -177,6 +180,11 @@ public:
   /// outlive the unit.
   void setVectorRegisters(VectorRegisterInterface *Regs) { VectorRegs = Regs; }
 
+  /// Connects the DTCM operand FIFO \p NewStream, which must outlive the unit.
+  void setOperandStream(OperandStreamInterface *NewStream) {
+    Stream = NewStream;
+  }
+
   /// \returns the command path, the MAC arrays and the controller.
   std::vector<const ResourcePool *> getPools() const {
     return {&Cmd, &Arrays, &Ctrl};
@@ -201,6 +209,8 @@ private:
   static uint32_t getUops(const Inst &I);
   /// \returns the first cycle every vector register \p I reads is ready.
   Cycle getVectorSourcesReady(const Inst &I) const;
+  /// \returns whether \p I is a MAC that takes B from the operand FIFO.
+  bool takesStream(const Inst &I) const;
   /// \returns the latest entry of \p Ready over \p I's tile group.
   static Cycle getTilesReady(const Inst &I, const std::array<Cycle, 16> &Ready);
   /// Sets \p I's tile group to \p Ready in \p Tiles.
@@ -245,6 +255,7 @@ private:
   const uint32_t TileReadLatency;
   const uint32_t LsuFifoEntries;
   const bool CtrlWaitsForDrain;
+  const bool StreamB;
   const double AreaPerPe;
   const double TileStorageArea;
   const double EnergyPerMac;
@@ -256,6 +267,7 @@ private:
   ResourcePool Ctrl;   // Controller: vtzero, moves, tile writes from loads.
   VectorLsuInterface *Lsu = nullptr;
   VectorRegisterInterface *VectorRegs = nullptr;
+  OperandStreamInterface *Stream = nullptr;
 
   std::array<Cycle, 16> TileReady{};    // Per tile mt0-mt15.
   std::array<Cycle, 16> TileMacReady{}; // A MAC into the tile may start.
