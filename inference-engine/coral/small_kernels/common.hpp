@@ -9,7 +9,7 @@
 namespace npu {
 
 // Packed KV blocks per attention DMA (about 1 KB).
-constexpr uint32_t kKvChunk = kKvPacked < 1024 ? 1024 / kKvPacked : 1;
+constexpr uint32_t kKvChunk = kKvBytes < 1024 ? 1024 / kKvBytes : 1;
 constexpr int32_t kNegInf = -(1 << 28); // masked score
 // Requantization shift to int4 (placeholder scale).
 constexpr uint32_t kRequantShift = 12;
@@ -24,7 +24,7 @@ struct Attn {
     int8_t query[kHidden * kBlockTokens];
     int8_t key[kHidden * kBlockTokens];    // new K^T, [feature][token]
     uint8_t value[kBlockTokens * kHidden]; // new V, [token][feature]
-    uint8_t kv_buf[2][2][kKvChunk * kKvPacked]; // packed K, V chunks
+    uint8_t kv_buf[2][2][kKvChunk * kKvBytes]; // K, V chunks as stored
     int8_t key_block[kKvBlock];                 // one block, unpacked
     uint8_t value_block[kKvBlock];
 };
@@ -33,6 +33,7 @@ struct Softmax {
     int32_t out_acc[kHeadDim * 16]; // [dim][token]
     int32_t row_max[16];
     int32_t row_sum[16];
+    int8_t q_head[kHeadDim]; // decode: one head's query, contiguous
 };
 struct Dtcm {
     int8_t residual[kHidden * kBlockTokens + kRowPad]; // residual stream
@@ -48,18 +49,35 @@ struct Dtcm {
         } embed;
     } shared;
     union {
-        uint8_t weights[2][kChunkBytes + 256]; // packed chunks (+ bias trailer)
+#if E2E_MATRIX_FIFO // the weights go to the matrix engine; only trailers here
+        uint8_t weights[2][kTrailerBytes];
+#else
+        uint8_t weights[2][kChunkBytes + kTrailerBytes]; // chunks (+ trailer)
+#endif
         Softmax softmax;
     } scratch;
     int32_t act_sum[16];
     int32_t best_logit[16];
     int32_t best_index[16];
+#if E2E_QUANT == 2
+    int32_t max_abs;        // largest |int32 output| of the linear so far
+    int32_t residual_scale; // int32 output units per residual step
+#endif
     int8_t gelu_table[256];
     uint8_t exp_table[256];
 };
 extern Dtcm dtcm; // defined by the program (main.cc, standalone.cc)
 
-enum Mode : uint8_t { kFeatureMajor, kGelu, kResidual, kValueRows, kArgmax };
+enum Mode : uint8_t {
+    kFeatureMajor,
+    kGelu,
+    kResidual,
+    kValueRows,
+    kArgmax,
+    kKeyRows // as kFeatureMajor, with the KV cache's range and a static scale
+};
+constexpr Mode kKeyMode =
+    (kDynamic || E2E_KV_BITS != E2E_A_BITS) ? kKeyRows : kFeatureMajor;
 
 E2E_INLINE vint32m4_t splat(int32_t value) {
     return __riscv_vmv_v_x_i32m4(value, 16);
@@ -77,6 +95,13 @@ E2E_INLINE vint8m1_t to_i4(vint32m4_t value) {
     value = __riscv_vmin_vx_i32m4(__riscv_vmax_vx_i32m4(value, -8, 16), 7, 16);
     return __riscv_vncvt_x_x_w_i8m1(__riscv_vncvt_x_x_w_i16m2(value, 16), 16);
 }
+E2E_INLINE vint8m1_t to_act(vint32m4_t value) {
+    return E2E_A_BITS == 8 ? to_i8(value) : to_i4(value);
+}
+E2E_INLINE vint8m1_t to_kv(vint32m4_t value) {
+    return E2E_KV_BITS == 8 ? to_i8(value) : to_i4(value);
+}
+constexpr int32_t kActMax = (1 << (E2E_A_BITS - 1)) - 1;
 // exp(-gap / 16) * 255 from the table, as int32.
 E2E_INLINE vint32m4_t exp_lut(vint32m4_t gap) {
     vuint32m4_t index = __riscv_vsrl_vx_u32m4(
@@ -93,6 +118,9 @@ E2E_INLINE void mark() { (void)mcycle(); }
 // Turns on matrix state and fills the exp and GeLU tables.
 E2E_INLINE void init_tables() {
     asm volatile("csrs mstatus, %0" ::"r"(1U << 29)); // matrix state on
+#if E2E_QUANT == 2
+    dtcm.residual_scale = 1 << kRequantShift;
+#endif
     uint32_t decay = 255U << 16;                      // exp(-i/16) * 255
     for (uint32_t i = 0; i < 256; ++i) {
         dtcm.exp_table[i] = static_cast<uint8_t>(decay >> 16);
@@ -106,8 +134,9 @@ E2E_INLINE void init_tables() {
 // ---- Kernels (one file each) ----------------------------------------------
 // embed.cc: token + position embeddings of `tokens` ids into dtcm.residual.
 void embed(const uint32_t* ids, uint32_t tokens, uint32_t start_pos);
-// layernorm.cc: dtcm.residual -> dtcm.normed, gamma/beta from flash at params.
-void layernorm(uint32_t params);
+// layernorm.cc: dtcm.residual -> dtcm.normed for `tokens` token columns,
+// gamma/beta from flash at params.
+void layernorm(uint32_t params, uint32_t tokens);
 // linear.cc: out = act[in_dim][kBlockTokens] x W[in_dim x out_dim], int4
 // weights from flash. in_dim % 32 == 0.
 void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
@@ -115,7 +144,7 @@ void linear(uint32_t weights, uint32_t in_dim, uint32_t out_dim,
 // attention.cc: one layer's attention, Q/K/V staged in dtcm.shared.attn,
 // output into dtcm.normed; reads and extends that layer's KV cache.
 void attention(uint32_t layer, uint32_t tokens, uint32_t start_pos);
-// lm_head.cc: tied lm_head on column token_col of dtcm.normed; argmax token.
+// lm_head.cc: untied lm_head on column token_col of dtcm.normed; argmax token.
 uint32_t lm_head(uint32_t token_col);
 
 } // namespace npu

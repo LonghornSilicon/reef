@@ -1,0 +1,301 @@
+{
+  "model": {
+    "name": "config #92 (architecture sweep row 92), W4A4KV4",
+    "hidden": 512,
+    "layers": 1,
+    "mlp": 2048,
+    "vocab_padded": 8192,
+    "heads": 16,
+    "head_dim": 32,
+    "context": 256,
+    "local_window": 32
+  },
+  "kernel_source": "coral/small_kernels",
+  "reef_perf": {
+    "commit": "b9dc6b6",
+    "patch": "reef_perf_weight_stream.patch",
+    "configs": [
+      "configs/machines/m3.yaml",
+      "configs/machines/m3_vme.yaml",
+      "configs/matrix/coral_vme.yaml",
+      "configs/memory/xspi_dtr.yaml",
+      "configs/memory/psram_kv.yaml"
+    ],
+    "dse_configs": [
+      "configs/m3_target.yaml"
+    ],
+    "ext_mem_mb": 160
+  },
+  "list_defaults": {
+    "top.vector.params.vec_pool_counts": [
+      2,
+      2,
+      1,
+      1,
+      2,
+      1,
+      1
+    ],
+    "top.vector.params.vec_station_entries": [
+      8,
+      8,
+      4,
+      8,
+      4
+    ]
+  },
+  "workloads": {
+    "decode": {
+      "elf": "decode_p200.elf",
+      "desc": "one decode step at position 200 (200 positions already in the KV cache)",
+      "start_pos": 200,
+      "flags": [
+        "-DE2E_START_POS=200",
+        "-DE2E_NEW_TOKENS=1"
+      ]
+    },
+    "prefill": {
+      "elf": "prefill_16.elf",
+      "desc": "prefill of a 16-token prompt, then lm_head on the last token",
+      "prompt": 16,
+      "flags": [
+        "-DE2E_PROMPT=16",
+        "-DE2E_NEW_TOKENS=1"
+      ]
+    }
+  },
+  "variants": {
+    "baseline": {
+      "desc": "M3 as built: matrix array, 32 KB DTCM at 0x10000, prefill in 8-token blocks",
+      "settings": {}
+    },
+    "dtcm64": {
+      "desc": "64 KB DTCM: prefill in 16-token blocks (the full 16 rows of a tile, weights read once per 16 tokens). Uses reef_perf --highmem (DTCM at 0x100000)",
+      "settings": {
+        "dtcm_kb": 64
+      }
+    },
+    "flash_fifo": {
+      "desc": "M3 plus the link study's weight stream: the DMA sends int4 weights from flash straight into a FIFO in the matrix engine (expanded to int8 on the way in); no DTCM copy, vector loads or unpack",
+      "settings": {
+        "matrix_in": "flash_fifo"
+      }
+    },
+    "per_channel": {
+      "desc": "Static per-channel quantization: a Q31 multiplier and a shift per output feature (320 B more per 64-column group)",
+      "settings": {
+        "quant": "per_channel"
+      }
+    },
+    "dynamic": {
+      "desc": "Dynamic quantization: each linear's output range found at run time; K and V static. Decode only",
+      "settings": {
+        "quant": "dynamic"
+      }
+    },
+    "w8a8kv8": {
+      "desc": "int8 weights, activations and KV cache (no int4)",
+      "settings": {
+        "w_bits": 8,
+        "a_bits": 8,
+        "kv_bits": 8
+      }
+    }
+  },
+  "fixed": {
+    "flash_base": "0x20000000",
+    "psram_base": "0x24000000",
+    "vlen_bits": 128,
+    "note": "The ELFs hard-code the flash and PSRAM addresses and VLEN 128. Changing ext_ram_base, the memory map or VLEN needs new firmware."
+  },
+  "baselines": {
+    "baseline": {
+      "decode": {
+        "cycles": 2685318,
+        "kernels": {
+          "embed": 2571,
+          "ln1": 3247,
+          "qkv": 266002,
+          "attention": 203108,
+          "attn_out": 89284,
+          "ln2": 3193,
+          "fc1": 353484,
+          "fc2": 342724,
+          "ln_f": 3199,
+          "lm_head": 1418506
+        },
+        "elf_sha256": "c8702b25bcfa6dba80cbe95cdc63b9f309f8b7521e6efcb2b69f01b7d71a9e09"
+      },
+      "prefill": {
+        "cycles": 4488012,
+        "kernels": {
+          "embed": 39912,
+          "ln1": 76696,
+          "qkv": 650030,
+          "attention": 270708,
+          "attn_out": 236932,
+          "ln2": 76706,
+          "fc1": 918680,
+          "fc2": 761476,
+          "ln_f": 38366,
+          "lm_head": 1418506
+        },
+        "elf_sha256": "83dba88074137c84d72b685884750c7ce1eb812abf5ce69337f758981b9e1000"
+      }
+    },
+    "dtcm64": {
+      "decode": {
+        "cycles": 2690392,
+        "kernels": {
+          "embed": 2794,
+          "ln1": 3889,
+          "qkv": 266466,
+          "attention": 203699,
+          "attn_out": 89740,
+          "ln2": 3851,
+          "fc1": 354412,
+          "fc2": 343180,
+          "ln_f": 3855,
+          "lm_head": 1418506
+        },
+        "elf_sha256": "433b5c067bd1e7d699c7f5f52ee3fc30161a74aa38e236d54038fe26506686e0"
+      },
+      "prefill": {
+        "cycles": 3010618,
+        "kernels": {
+          "embed": 43667,
+          "ln1": 38092,
+          "qkv": 335579,
+          "attention": 138962,
+          "attn_out": 118628,
+          "ln2": 38097,
+          "fc1": 460077,
+          "fc2": 380900,
+          "ln_f": 38110,
+          "lm_head": 1418506
+        },
+        "elf_sha256": "0a6c4289f2339a66e6a2dee3bc9a299189ca08fc2f2580429f8ec08bd288d173"
+      }
+    },
+    "flash_fifo": {
+      "decode": {
+        "cycles": 2413303,
+        "kernels": {
+          "embed": 2570,
+          "ln1": 3247,
+          "qkv": 237067,
+          "attention": 203108,
+          "attn_out": 79102,
+          "ln2": 3189,
+          "fc1": 314718,
+          "fc2": 309502,
+          "ln_f": 3195,
+          "lm_head": 1257605
+        },
+        "elf_sha256": "0c98f1525099a9171472e498ab84fc951b967a14552ae575fcdb8337540ff52f"
+      },
+      "prefill": {
+        "cycles": 3872859,
+        "kernels": {
+          "embed": 39910,
+          "ln1": 76456,
+          "qkv": 523562,
+          "attention": 270668,
+          "attn_out": 194070,
+          "ln2": 75894,
+          "fc1": 741854,
+          "fc2": 654870,
+          "ln_f": 37970,
+          "lm_head": 1257605
+        },
+        "elf_sha256": "8811b1753baf9f6683db010b907d226c385d05791ababb8888704668a61b0d5c"
+      }
+    },
+    "per_channel": {
+      "decode": {
+        "cycles": 2742945,
+        "kernels": {
+          "embed": 2570,
+          "ln1": 3247,
+          "qkv": 272854,
+          "attention": 203108,
+          "attn_out": 91568,
+          "ln2": 3264,
+          "fc1": 362624,
+          "fc2": 345056,
+          "ln_f": 3264,
+          "lm_head": 1455390
+        },
+        "elf_sha256": "c211d8cf3052775e36ed209f62702ca28e3fa13a321a78346558b789fe82dbe3"
+      },
+      "prefill": {
+        "cycles": 4610750,
+        "kernels": {
+          "embed": 39912,
+          "ln1": 76696,
+          "qkv": 683638,
+          "attention": 270708,
+          "attn_out": 244940,
+          "ln2": 76706,
+          "fc1": 954814,
+          "fc2": 769580,
+          "ln_f": 38366,
+          "lm_head": 1455390
+        },
+        "elf_sha256": "fcc090f7f0fa86d411200a4d4319ea622c8a7ba65d6563aaa7e973d3f58e3933"
+      }
+    },
+    "dynamic": {
+      "decode": {
+        "cycles": 2778256,
+        "kernels": {
+          "embed": 2570,
+          "ln1": 3247,
+          "qkv": 276146,
+          "attention": 203108,
+          "attn_out": 94363,
+          "ln2": 3191,
+          "fc1": 372701,
+          "fc2": 355532,
+          "ln_f": 3191,
+          "lm_head": 1464207
+        },
+        "elf_sha256": "f1f7fd29190189e8b4923de5f2746e5d6efbd3c2c4f83ff24134287bdd73cc32"
+      }
+    },
+    "w8a8kv8": {
+      "decode": {
+        "cycles": 4519424,
+        "kernels": {
+          "embed": 2334,
+          "ln1": 2807,
+          "qkv": 449372,
+          "attention": 338515,
+          "attn_out": 150442,
+          "ln2": 2773,
+          "fc1": 596578,
+          "fc2": 585562,
+          "ln_f": 2785,
+          "lm_head": 2388256
+        },
+        "elf_sha256": "2d72175fb26311088484eef51d6601795d26565c0ec99525e878187dfac07e9b"
+      },
+      "prefill": {
+        "cycles": 7052463,
+        "kernels": {
+          "embed": 36172,
+          "ln1": 74684,
+          "qkv": 1055986,
+          "attention": 247246,
+          "attn_out": 372048,
+          "ln2": 74478,
+          "fc1": 1456322,
+          "fc2": 1309872,
+          "ln_f": 37143,
+          "lm_head": 2388512
+        },
+        "elf_sha256": "1a28c56a79cdace7f10bb9862af476d1853ba54d3b2bbbd7a3bb01b59b4f1f32"
+      }
+    }
+  }
+}

@@ -6,7 +6,8 @@
 # Extra arguments go to the compiler, e.g. -DE2E_TOKENS=1 -DE2E_START_POS=58
 # (see coral/README.md). Give each variant its own E2E_OUT.
 # E2E_SRC picks the kernel directory (default coral/kernels; the int4 kernels
-# for the small model are coral/small_kernels).
+# for the small model are coral/small_kernels). E2E_LINK picks the linker
+# script (default coral/runtime/link.ld, the M3 as built).
 # Fails if code does not fit the ITCM or the DTCM leaves under 1 KB of stack.
 #
 # Uses Coral's GCC from $CORAL_TOOLCHAIN/bin or PATH; otherwise reruns itself
@@ -23,7 +24,7 @@ if ! command -v "$cxx" >/dev/null; then
         -v "${CORAL_VOLUME:-coral-toolchain}":/opt/coral:ro \
         -v "$engine":/engine -w /engine \
         -e CORAL_TOOLCHAIN=/opt/coral/toolchain_coralnpu_v2 \
-        -e E2E_OUT="${E2E_OUT:-}" -e E2E_SRC="${E2E_SRC:-}" \
+        -e E2E_OUT="${E2E_OUT:-}" -e E2E_SRC="${E2E_SRC:-}" -e E2E_LINK="${E2E_LINK:-}" \
         ubuntu:24.04 bash coral/tools/build.sh "$@"
 fi
 size="${CORAL_TOOLCHAIN:+$CORAL_TOOLCHAIN/bin/}riscv64-unknown-elf-size"
@@ -37,7 +38,7 @@ arch=(-march=rv32im_zicsr_zifencei_zbb_zve32x -mabi=ilp32 -mcmodel=medany)
 cflags=("${arch[@]}" -std=c++17 -Os -fno-exceptions -fno-rtti
         -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections
         -fno-tree-loop-distribute-patterns -Wall -Wextra -Werror "$@")
-ldflags=("${arch[@]}" -nostdlib -nostartfiles -Tcoral/runtime/link.ld
+ldflags=("${arch[@]}" -nostdlib -nostartfiles -T"${E2E_LINK:-coral/runtime/link.ld}"
          -Wl,--gc-sections)
 
 "$cxx" "${arch[@]}" -c coral/runtime/crt0.S -o "$obj/crt0.o"
