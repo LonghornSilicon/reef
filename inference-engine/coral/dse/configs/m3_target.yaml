@@ -1,0 +1,9 @@
+# The target memory system on top of reef-perf's M3 configs: PSRAM at
+# 1 B/cycle for the KV cache (psram_kv.yaml has 0.25) and the host boot load
+# on. Loaded after the reef-perf configs listed in manifest.json and before
+# the run's own overrides.
+top:
+  memory:
+    params:
+      ext_ram_bytes_per_cycle: 1
+      host_boot: true
