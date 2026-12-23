@@ -317,8 +317,10 @@ E2E_INLINE void mac(const void* a_rows, uint32_t a_stride, const void* b_rows,
 // Scheduling (the LSU is the bound; the core retires in order from an
 // 8-entry buffer, and a vtmm holds its entry ~17 cycles): each half-row of
 // the next stage is loaded right after the unpack that frees its registers,
-// and the A rows of stage s + 2 right after the MACs of stage s (they use the
-// same registers), with m1 loads in the configuration the MACs set.
+// and the A rows of stage s + 1 one before each MAC of stage s (which reads
+// the other parity's registers), with m1 loads in the configuration the MACs
+// set. Four pointers hold the A row addresses and are advanced during the
+// unpack, so no addi takes a buffer entry between the MACs.
 constexpr uint32_t kWeightShift = 4;
 static_assert(kBlockTokens == 8 || kBlockTokens == 16,
               "mac4_i4: activation rows 8 or 16 bytes apart");
@@ -327,59 +329,66 @@ static_assert(kBlockTokens == 8 || kBlockTokens == 16,
 E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
                         uint32_t tile_rows) {
     const void* address;
+    const void *a1, *a2, *a3; // pointers 1-3; a_rows itself is pointer 0
 // Half c (columns 32c..32c+31) of packed row 2s + i into vd (m2).
 #define E2E_LOAD_P(s, i, c, vd)                                                \
     "addi %[t], %[p], (2*" #s "+" #i ")*64+" #c "*32\n\t"                      \
     "vle8.v " #vd ", (%[t])\n\t"
-// A rows 2s, 2s + 1, 2s + 16, 2s + 17 of stage s into v8 + h, v10 + h,
-// v12 + h, v14 + h (h = s & 1): m1 loads, vl = 16.
-#define E2E_LOAD_A(s, va, vb, vc, vd)                                          \
-    "addi %[t], %[a], (2*" #s ")*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #va ", (%[t])\n\t"              \
-    "addi %[t], %[a], (2*" #s "+1)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vb ", (%[t])\n\t"            \
-    "addi %[t], %[a], (2*" #s "+16)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vc ", (%[t])\n\t"           \
-    "addi %[t], %[a], (2*" #s "+17)*" E2E_STR(E2E_BLOCK_TOKENS) "\n\tvle8.v " #vd ", (%[t])\n\t"
-#define E2E_LOAD_A0(s) E2E_LOAD_A(s, v8, v10, v12, v14)
-#define E2E_LOAD_A1(s) E2E_LOAD_A(s, v9, v11, v13, v15)
+// One A row of the current stage: pointer k (rows 2s, 2s + 1, 2s + 16,
+// 2s + 17 for k = 0..3) into va, an m1 load, vl = 16.
+#define E2E_LOAD_A(k, va) "vle8.v " #va ", (%[a" #k "])\n\t"
+// Pointer k to the next stage's row.
+#define E2E_NEXT_A(k)                                                          \
+    "addi %[a" #k "], %[a" #k "], 2*" E2E_STR(E2E_BLOCK_TOKENS) "\n\t"
 // B rows from one half-row: low nibbles (x << 4), high nibbles (x & 0xF0).
 #define E2E_UNPACK(vs, lo, hi)                                                 \
     "vsll.vi " #lo ", " #vs ", 4\n\tvand.vi " #hi ", " #vs ", -16\n\t"
 // Stage s: unpack its four half-rows, loading stage s + 1's into the
-// registers each one frees.
+// registers each one frees, and advance the A pointers to stage s.
 #define E2E_UNPACK_NEXT(s)                                                     \
     "vsetvli x0, %[c32], e8, m2, ta, ma\n\t"                                   \
-    E2E_UNPACK(v0, v16, v20) E2E_LOAD_P(s, 0, 0, v0)                           \
-    E2E_UNPACK(v2, v24, v28) E2E_LOAD_P(s, 0, 1, v2)                           \
-    E2E_UNPACK(v4, v18, v22) E2E_LOAD_P(s, 1, 0, v4)                           \
-    E2E_UNPACK(v6, v26, v30) E2E_LOAD_P(s, 1, 1, v6)
+    E2E_UNPACK(v0, v16, v20) E2E_LOAD_P(s, 0, 0, v0) E2E_NEXT_A(0)             \
+    E2E_UNPACK(v2, v24, v28) E2E_LOAD_P(s, 0, 1, v2) E2E_NEXT_A(1)             \
+    E2E_UNPACK(v4, v18, v22) E2E_LOAD_P(s, 1, 0, v4) E2E_NEXT_A(2)             \
+    E2E_UNPACK(v6, v26, v30) E2E_LOAD_P(s, 1, 1, v6) E2E_NEXT_A(3)
 #define E2E_UNPACK_LAST                                                        \
     "vsetvli x0, %[c32], e8, m2, ta, ma\n\t"                                   \
     E2E_UNPACK(v0, v16, v20) E2E_UNPACK(v2, v24, v28)                          \
     E2E_UNPACK(v4, v18, v22) E2E_UNPACK(v6, v26, v30)
 // The four MACs of a stage, A from base a (msetmtype + msettn: int8, tm
-// rows, vl = 16; any vset* clears mtype).
-#define E2E_MAC(a)                                                             \
+// rows, vl = 16; any vset* clears mtype), with one load (or "") before each.
+#define E2E_MAC(a, l0, l1, l2, l3)                                             \
     ".insn r 0x57, 7, 0x42, x0, %[mtype], x0\n\t"                              \
     ".insn r 0x57, 7, 0x44, x0, %[c16], x0\n\t"                                \
-    ".insn r 0x77, 0, 0x79, x1, x16, " #a "\n\t"                               \
-    ".insn r 0x77, 0, 0x79, x9, x17, " #a "\n\t"                               \
-    ".insn r 0x77, 0, 0x79, x17, x24, " #a "\n\t"                              \
-    ".insn r 0x77, 0, 0x79, x25, x25, " #a "\n\t"
+    l0 ".insn r 0x77, 0, 0x79, x1, x16, " #a "\n\t"                            \
+    l1 ".insn r 0x77, 0, 0x79, x9, x17, " #a "\n\t"                            \
+    l2 ".insn r 0x77, 0, 0x79, x17, x24, " #a "\n\t"                           \
+    l3 ".insn r 0x77, 0, 0x79, x25, x25, " #a "\n\t"
+// The MACs of an even or odd stage, loading the A rows of the next one.
+#define E2E_MAC_EVEN                                                           \
+    E2E_MAC(x8, E2E_LOAD_A(0, v9), E2E_LOAD_A(1, v11), E2E_LOAD_A(2, v13),     \
+            E2E_LOAD_A(3, v15))
+#define E2E_MAC_ODD                                                            \
+    E2E_MAC(x9, E2E_LOAD_A(0, v8), E2E_LOAD_A(1, v10), E2E_LOAD_A(2, v12),     \
+            E2E_LOAD_A(3, v14))
     asm volatile(
+        "addi %[a1], %[a0], " E2E_STR(E2E_BLOCK_TOKENS) "\n\t"
+        "addi %[a2], %[a0], 16*" E2E_STR(E2E_BLOCK_TOKENS) "\n\t"
+        "addi %[a3], %[a0], 17*" E2E_STR(E2E_BLOCK_TOKENS) "\n\t"
         "vsetvli x0, %[c32], e8, m2, ta, ma\n\t"
         E2E_LOAD_P(0, 0, 0, v0) E2E_LOAD_P(0, 0, 1, v2)
         E2E_LOAD_P(0, 1, 0, v4) E2E_LOAD_P(0, 1, 1, v6)
         "vsetvli x0, %[c16], e8, m1, ta, ma\n\t"
-        E2E_LOAD_A0(0) E2E_LOAD_A1(1)
-        E2E_UNPACK_NEXT(1) E2E_MAC(x8) E2E_LOAD_A0(2)
-        E2E_UNPACK_NEXT(2) E2E_MAC(x9) E2E_LOAD_A1(3)
-        E2E_UNPACK_NEXT(3) E2E_MAC(x8) E2E_LOAD_A0(4)
-        E2E_UNPACK_NEXT(4) E2E_MAC(x9) E2E_LOAD_A1(5)
-        E2E_UNPACK_NEXT(5) E2E_MAC(x8) E2E_LOAD_A0(6)
-        E2E_UNPACK_NEXT(6) E2E_MAC(x9) E2E_LOAD_A1(7)
-        E2E_UNPACK_NEXT(7) E2E_MAC(x8)
-        E2E_UNPACK_LAST E2E_MAC(x9)
-        : [t] "=&r"(address)
-        : [a] "r"(a_rows), [p] "r"(packed), [c32] "r"(32), [c16] "r"(16),
+        E2E_LOAD_A(0, v8) E2E_LOAD_A(1, v10)
+        E2E_LOAD_A(2, v12) E2E_LOAD_A(3, v14)
+        E2E_UNPACK_NEXT(1) E2E_MAC_EVEN E2E_UNPACK_NEXT(2) E2E_MAC_ODD
+        E2E_UNPACK_NEXT(3) E2E_MAC_EVEN E2E_UNPACK_NEXT(4) E2E_MAC_ODD
+        E2E_UNPACK_NEXT(5) E2E_MAC_EVEN E2E_UNPACK_NEXT(6) E2E_MAC_ODD
+        E2E_UNPACK_NEXT(7) E2E_MAC_EVEN
+        E2E_UNPACK_LAST E2E_MAC(x9, "", "", "", "")
+        : [t] "=&r"(address), [a0] "+&r"(a_rows), [a1] "=&r"(a1),
+          [a2] "=&r"(a2), [a3] "=&r"(a3)
+        : [p] "r"(packed), [c32] "r"(32), [c16] "r"(16),
           [mtype] "r"((tile_rows << 10) | (4U << 5) | 3U)
         : "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10",
           "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19",
@@ -387,12 +396,13 @@ E2E_INLINE void mac4_i4(const int8_t* a_rows, const uint8_t* packed,
           "v29", "v30", "v31", "vl", "vtype", "memory");
 #undef E2E_LOAD_P
 #undef E2E_LOAD_A
-#undef E2E_LOAD_A0
-#undef E2E_LOAD_A1
+#undef E2E_NEXT_A
 #undef E2E_UNPACK
 #undef E2E_UNPACK_NEXT
 #undef E2E_UNPACK_LAST
 #undef E2E_MAC
+#undef E2E_MAC_EVEN
+#undef E2E_MAC_ODD
 }
 
 // One chunk of 32 weight rows (E2E_MATRIX_FIFO): B = v25 means the next 64
