@@ -1,0 +1,10 @@
+what,deck slides,why it is not in this sheet
+"TinyStories-28M frontend table: prefill 16, decode 17/100/200/300",3,"No ELF on this machine or any branch head. The decode 200 counts match a link-study 28M run whose ELF was not committed."
+"28M end-to-end figures: 641 ms/token, 1.60 s vs 8.55 s to first token, batch 8 tokens/s",47-55,"The 28M firmware and ELFs were not committed. Patches are in studies/link-study-100-50 on vikshar/link-study."
+"Streaming stress test (FIFO and LSU fix, int8/int4, FIFO depth)",39-40,"ELFs and FIFO-depth variants not found. Only the source of a matrix-vs-vector microbenchmark is committed."
+"Coral 4x4 matrix array (16 PEs)",49-51,"reef-perf's coral mapping needs at least 32 PEs."
+"Quantization methods as listed (static, fully dynamic, row-based, tile-based)",54,"Row-based and tile-based ELFs not found. Static, per-channel, dynamic and int8 variants are included as 7m-* workloads."
+"DTCM 16 KB and 128 KB",38,"The firmware supports only 8-token and 16-token blocks, as the deck says."
+"Weight FIFO and KV-under-weights steps (~33 and ~35 tokens/s)",41,"Estimates in the deck, not simulator runs."
+"Analytical model numbers","2, 3, 10-13, 27-32, 34, 36, 45-54","Spreadsheet covers simulator runs only."
+"Vector dispatch breakdown and area shares","58, 62-63","Area is from Yosys synthesis; the dispatch breakdown is not in reef_perf's JSON output."

@@ -1,0 +1,510 @@
+diff --git a/reef-perf/CMakeLists.txt b/reef-perf/CMakeLists.txt
+index 2886f0f..a109deb 100644
+--- a/reef-perf/CMakeLists.txt
++++ b/reef-perf/CMakeLists.txt
+@@ -68,6 +68,7 @@ add_library(reef_perf_core STATIC
+     model/memory/Host.cpp
+     model/memory/MemTiming.cpp
+     model/memory/Memory.cpp
++    model/memory/OperandStream.cpp
+     model/memory/Tcm.cpp
+ 
+     model/ReefSim.cpp
+diff --git a/reef-perf/docs/deviations.md b/reef-perf/docs/deviations.md
+index 62c2293..51ccd19 100644
+--- a/reef-perf/docs/deviations.md
++++ b/reef-perf/docs/deviations.md
+@@ -137,6 +137,7 @@ budget once measurements exist.
+ | A6 | The host's boot load (`memory/Host.h`) times the ITCM image, the DTCM image with `host_boot_data`, and the release write, at `host_setup_cycles` + bytes x `host_cycles_per_byte`. Both numbers are assumptions: there is no Reef source for the host link. No arbiter: the core is in reset during boot (`CoreAxiCSR.scala`, `resetReg` starts at 3), so the host has the TCMs to itself. Off by default | Boot time and anything that reloads the TCMs. The host does not write external memory, and it does not read the generated tokens back |
+ | A7 | External memory (`ExtMemModel` in `memory/MemTiming.h`) is up to two links, each with a first-byte latency and a rate. The first (`ext_mem_*`) is the weight flash. The second (`ext_ram_*`) is a RAM for the KV cache: the address range `ext_ram_base` + `ext_ram_mb`, with its own read and write latency. A burst limit (`*_max_burst_bytes`) splits an operation into bursts that each pay the latency. The two links do not wait for each other, but the DMA still runs one transfer at a time, so a flash transfer and a RAM transfer started by the DMA do not overlap. The core's e-bus accesses and the DMA share each link in order. There is no request FIFO, no read/write turnaround and no refresh. A rate of 0 turns a link off, as in `m3.yaml`. `configs/memory/xspi_str.yaml`, `xspi_dtr.yaml` and `psram_kv.yaml` hold the Reef SoC's numbers, which are pessimistic assumptions until parts are chosen. A queued DMA transfer that moves later keeps its original link booking; only its finish moves | Anything that streams weights or the KV cache from external memory |
+ | A8 | Fetch books its ITCM line every fetch group but keeps its own timing (`fetch_interval`). An LSU load from the ITCM wins the cycle, as in the RTL, but the model does not delay fetch for it. Fetch outside the ITCM is not timed | Programs that load data from the ITCM; code running outside the ITCM |
++| A9 | The weight stream (`memory/OperandStream.h`, `mtx_stream_b`; the link study's sim10.patch) is not in M3. A DMA transfer to a stream window (0x50000000 int8, 0x52000000 int4) goes from external memory into a FIFO in the matrix engine, not into a TCM. Each 64-value unit is in when its last byte arrives over the link; int4 is expanded to int8 at no cost. A MAC with B = v25 takes the next unit instead of vector registers. The FIFO has no size limit (the summary reports the most it held), and a unit's ready time does not move if a core access later pushes its transfer out. Timing only: Spike's MAC reads the registers. Off by default | Anything that uses the stream; no RTL to correlate against |
+ 
+ ## Appendix: changes after M3 (for when the pin moves)
+ 
+diff --git a/reef-perf/model/ReefSim.cpp b/reef-perf/model/ReefSim.cpp
+index 7b1532e..5720e38 100644
+--- a/reef-perf/model/ReefSim.cpp
++++ b/reef-perf/model/ReefSim.cpp
+@@ -149,6 +149,8 @@ void ReefSim::bindTree_() {
+   VectorModule.getUnit()->setLsu(CoreModule.getVectorLsu());
+   MatrixModule.getUnit()->setLsu(CoreModule.getVectorLsu());
+   MatrixModule.getUnit()->setVectorRegisters(VectorModule.getUnit());
++  MatrixModule.getUnit()->setOperandStream(
++      &MemoryModule.getUnit()->getOperandStream());
+   CoreModule.setInstBuffer(FrontendModule.getUnit());
+ }
+ 
+@@ -283,6 +285,15 @@ void ReefSim::writeJSON(std::ostream &OS) const {
+     }
+   }
+   OS << "\n  },\n";
++  // Only when used, so the golden files keep their keys.
++  const OperandStreamStats &Fifo =
++      MemoryModule.getUnit()->getOperandStream().getStats();
++  if (Fifo.Pushed != 0 || Fifo.Underflows != 0)
++    OS << "  \"operand_fifo\": {\"pushed\": " << Fifo.Pushed
++       << ", \"popped\": " << Fifo.Popped << ", \"bytes\": " << Fifo.Bytes
++       << ", \"underflows\": " << Fifo.Underflows
++       << ", \"stall_cycles\": " << Fifo.StallCycles
++       << ", \"max_held\": " << Fifo.MaxHeld << "},\n";
+   writeMatrix(OS, *MatrixModule.getUnit());
+   OS << "}\n";
+ }
+diff --git a/reef-perf/model/common/Interfaces.h b/reef-perf/model/common/Interfaces.h
+index b84502c..bd74c8b 100644
+--- a/reef-perf/model/common/Interfaces.h
++++ b/reef-perf/model/common/Interfaces.h
+@@ -192,6 +192,16 @@ inline ExecTarget getExecTarget(const Inst &I) {
+   return ExecTarget::Scalar;
+ }
+ 
++/// The matrix engine's way to its weight stream (memory/OperandStream.h).
++class OperandStreamInterface {
++public:
++  virtual ~OperandStreamInterface() = default;
++
++  /// Takes the next unit (one MAC's B operand) for a MAC that could start at
++  /// \p At. \returns the first cycle from \p At on that the unit is there.
++  virtual Cycle pop(Cycle At) = 0;
++};
++
+ } // namespace reef_perf
+ 
+ #endif // REEF_PERF_COMMON_INTERFACES_H
+diff --git a/reef-perf/model/matrix/Matrix.cpp b/reef-perf/model/matrix/Matrix.cpp
+index 87a61a3..4c85ace 100644
+--- a/reef-perf/model/matrix/Matrix.cpp
++++ b/reef-perf/model/matrix/Matrix.cpp
+@@ -79,6 +79,7 @@ Matrix::Matrix(sparta::TreeNode *Node, const MatrixParameterSet *Params)
+       LsuFifoEntries(
+           atLeastOne(Params->mtx_lsu_fifo_entries, "mtx_lsu_fifo_entries")),
+       CtrlWaitsForDrain(Params->mtx_ctrl_waits_for_array_drain),
++      StreamB(Params->mtx_stream_b),
+       AreaPerPe(Params->mtx_area_per_pe_um2),
+       TileStorageArea(Params->mtx_tile_storage_area_um2),
+       EnergyPerMac(Params->mtx_energy_per_mac_pj),
+@@ -124,12 +125,27 @@ uint32_t Matrix::getUops(const Inst &I) {
+   return 0;
+ }
+ 
++/// The B base register that stands for the operand FIFO.
++static constexpr unsigned StreamReg = 25;
++
++bool Matrix::takesStream(const Inst &I) const {
++  if (!StreamB || I.Mtx.Op != MatrixOp::Mac)
++    return false;
++  for (RegId Reg : I.Srcs)
++    if (Reg.getFile() == RegFile::V && Reg.getIndex() == StreamReg)
++      return true;
++  return false;
++}
++
+ Cycle Matrix::getVectorSourcesReady(const Inst &I) const {
+   Cycle Ready = 0;
++  const bool FromStream = takesStream(I);
+   for (RegId Reg : I.Srcs) {
+     if (Reg.getFile() != RegFile::V)
+       continue;
+     unsigned Idx = Reg.getIndex();
++    if (FromStream && Idx >= StreamReg)
++      continue; // B comes from the weight stream.
+     Ready = std::max(Ready, OwnVReady.at(Idx));
+     if (VectorRegs)
+       Ready = std::max(Ready, VectorRegs->getRegisterReady(Idx));
+@@ -328,6 +344,10 @@ void Matrix::executeInst(const InstRef &I) {
+   // tile-load pop behind it comes at 14 (waveform of tile_load_behind_mac).
+   if (UsesCtrl && CtrlWaitsForDrain)
+     Earliest = std::max(Earliest, ArrayDrain + 1);
++  if (takesStream(*I)) {
++    sparta_assert(Stream, "the weight stream was not connected");
++    Earliest = Stream->pop(Earliest);
++  }
+   Cycle Start = Earliest;
+   Cycle Done = Earliest;
+   uint64_t SliceSubtiles =
+diff --git a/reef-perf/model/matrix/Matrix.h b/reef-perf/model/matrix/Matrix.h
+index c56aa6d..23fbae4 100644
+--- a/reef-perf/model/matrix/Matrix.h
++++ b/reef-perf/model/matrix/Matrix.h
+@@ -85,6 +85,10 @@ public:
+     PARAMETER(uint32_t, mtx_complete_latency, 1,
+               "Cycles from the result being written to the core seeing the "
+               "instruction complete")
++    PARAMETER(bool, mtx_stream_b, false,
++              "MACs with B = v25 take B from the weight stream, which the DMA "
++              "fills from flash, not from vector registers (assumption, not "
++              "in the RTL)")
+     // Compute fabric (MatrixFabric).
+     PARAMETER(uint32_t, mtx_num_arrays, 1, "Independent MAC arrays")
+     PARAMETER(uint32_t, mtx_pe_rows, 8, "PE rows per array")
+@@ -177,6 +181,11 @@ public:
+   /// outlive the unit.
+   void setVectorRegisters(VectorRegisterInterface *Regs) { VectorRegs = Regs; }
+ 
++  /// Connects the weight stream \p NewStream, which must outlive the unit.
++  void setOperandStream(OperandStreamInterface *NewStream) {
++    Stream = NewStream;
++  }
++
+   /// \returns the command path, the MAC arrays and the controller.
+   std::vector<const ResourcePool *> getPools() const {
+     return {&Cmd, &Arrays, &Ctrl};
+@@ -201,6 +210,8 @@ private:
+   static uint32_t getUops(const Inst &I);
+   /// \returns the first cycle every vector register \p I reads is ready.
+   Cycle getVectorSourcesReady(const Inst &I) const;
++  /// \returns whether \p I is a MAC that takes B from the operand FIFO.
++  bool takesStream(const Inst &I) const;
+   /// \returns the latest entry of \p Ready over \p I's tile group.
+   static Cycle getTilesReady(const Inst &I, const std::array<Cycle, 16> &Ready);
+   /// Sets \p I's tile group to \p Ready in \p Tiles.
+@@ -245,6 +256,7 @@ private:
+   const uint32_t TileReadLatency;
+   const uint32_t LsuFifoEntries;
+   const bool CtrlWaitsForDrain;
++  const bool StreamB;
+   const double AreaPerPe;
+   const double TileStorageArea;
+   const double EnergyPerMac;
+@@ -256,6 +268,7 @@ private:
+   ResourcePool Ctrl;   // Controller: vtzero, moves, tile writes from loads.
+   VectorLsuInterface *Lsu = nullptr;
+   VectorRegisterInterface *VectorRegs = nullptr;
++  OperandStreamInterface *Stream = nullptr;
+ 
+   std::array<Cycle, 16> TileReady{};    // Per tile mt0-mt15.
+   std::array<Cycle, 16> TileMacReady{}; // A MAC into the tile may start.
+diff --git a/reef-perf/model/memory/Dma.cpp b/reef-perf/model/memory/Dma.cpp
+index f3eb3e7..406a5ca 100644
+--- a/reef-perf/model/memory/Dma.cpp
++++ b/reef-perf/model/memory/Dma.cpp
+@@ -67,6 +67,20 @@ void Dma::start(Cycle Arrive) {
+   std::vector<Cycle> Ready;
+   for (const auto &[Base, IsStore] :
+        {std::pair{Src, false}, std::pair{Dst, true}}) {
++    const int Window = Stream ? OperandStream::getWindow(Base) : -1;
++    if (IsStore && Window >= 0) {
++      // The weight stream: each unit goes into the FIFO when its last byte is
++      // in. No TCM is booked.
++      const uint32_t UnitIn =
++          OperandStream::getUnitInBytes(static_cast<unsigned>(Window));
++      for (uint32_t Done = 0; Done < Len; Done += UnitIn) {
++        const uint32_t Last = std::min(Len, Done + UnitIn) - 1;
++        Stream->push(Ready.empty() ? Begin + (Last / BeatBytes) + 1
++                                   : Ready[Last / BeatBytes],
++                     std::min(UnitIn, Len - Done));
++      }
++      continue;
++    }
+     Tcm *Target = FindTcm(Base);
+     if (!Target) {
+       // The end's own memory: the flash, or the RAM for a KV cache address.
+diff --git a/reef-perf/model/memory/Dma.h b/reef-perf/model/memory/Dma.h
+index c5db665..4418ef1 100644
+--- a/reef-perf/model/memory/Dma.h
++++ b/reef-perf/model/memory/Dma.h
+@@ -37,6 +37,7 @@
+ 
+ #include "common/Interfaces.h"
+ #include "common/Types.h"
++#include "memory/OperandStream.h"
+ 
+ #include <cstdint>
+ #include <functional>
+@@ -90,6 +91,10 @@ public:
+   /// \returns the cycle the last started transfer finishes, or 0 if none.
+   Cycle getFinish() const { return Jobs.empty() ? 0 : Jobs.back().Finish; }
+ 
++  /// Connects the weight stream \p NewStream: transfers to a stream window
++  /// go into it (memory/OperandStream.h). It must outlive the DMA.
++  void setStream(OperandStream *NewStream) { Stream = NewStream; }
++
+   /// \returns the totals so far.
+   const DmaStats &getStats() const { return Stats; }
+ 
+@@ -120,6 +125,7 @@ private:
+   uint32_t Len = 0;
+   std::vector<Job> Jobs;
+   DmaStats Stats;
++  OperandStream *Stream = nullptr;
+ };
+ 
+ } // namespace reef_perf
+diff --git a/reef-perf/model/memory/Memory.cpp b/reef-perf/model/memory/Memory.cpp
+index 04a1bdf..d6376e0 100644
+--- a/reef-perf/model/memory/Memory.cpp
++++ b/reef-perf/model/memory/Memory.cpp
+@@ -38,7 +38,9 @@ Memory::Memory(sparta::TreeNode *Node, const MemoryParameterSet *Params)
+           },
+           Params->dma_queue_depth),
+       TheHost(Params->host_boot, Params->host_boot_data,
+-              Params->host_setup_cycles, Params->host_cycles_per_byte) {}
++              Params->host_setup_cycles, Params->host_cycles_per_byte) {
++  DMA.setStream(&Stream);
++}
+ 
+ void Memory::setBootImage(const std::vector<LoadSegment> &Segments) {
+   uint64_t ItcmBytes = 0;
+diff --git a/reef-perf/model/memory/Memory.h b/reef-perf/model/memory/Memory.h
+index d01793c..90aa653 100644
+--- a/reef-perf/model/memory/Memory.h
++++ b/reef-perf/model/memory/Memory.h
+@@ -18,6 +18,7 @@
+ #include "memory/Dma.h"
+ #include "memory/Host.h"
+ #include "memory/MemTiming.h"
++#include "memory/OperandStream.h"
+ #include "memory/Tcm.h"
+ 
+ #include "sparta/simulation/ParameterSet.hpp"
+@@ -113,6 +114,10 @@ public:
+   /// \returns the DMA, for its statistics.
+   const Dma &getDma() const { return DMA; }
+ 
++  /// \returns the matrix engine's weight stream.
++  OperandStream &getOperandStream() { return Stream; }
++  const OperandStream &getOperandStream() const { return Stream; }
++
+   /// Sets the host's boot load from the ELF's \p Segments: the bytes that
+   /// fall in an ITCM (code) and in a DTCM (data).
+   void setBootImage(const std::vector<LoadSegment> &Segments);
+@@ -137,6 +142,7 @@ private:
+   Address RamBase;
+   uint64_t RamBytes;
+   Dma DMA;
++  OperandStream Stream;
+   Host TheHost;
+ };
+ 
+diff --git a/reef-perf/model/memory/OperandStream.cpp b/reef-perf/model/memory/OperandStream.cpp
+new file mode 100644
+index 0000000..0cb372a
+--- /dev/null
++++ b/reef-perf/model/memory/OperandStream.cpp
+@@ -0,0 +1,48 @@
++//===- OperandStream.cpp - Weight stream into the matrix engine -----------===//
++
++#include "memory/OperandStream.h"
++
++#include <algorithm>
++#include <cstdint>
++
++using namespace reef_perf;
++
++int OperandStream::getWindow(Address Addr) {
++  if (Addr < StreamBase || Addr - StreamBase >= 3 * StreamWindowBytes)
++    return -1;
++  const auto Window =
++      static_cast<unsigned>((Addr - StreamBase) / StreamWindowBytes);
++  return Window == StreamInt8Window || Window == StreamInt4Window
++             ? static_cast<int>(Window)
++             : -1;
++}
++
++uint32_t OperandStream::getUnitInBytes(unsigned Window) {
++  return Window == StreamInt4Window ? 32 : 64;
++}
++
++void OperandStream::push(Cycle When, uint32_t InBytes) {
++  Ready.push_back(When);
++  ++Stats.Pushed;
++  Stats.Bytes += InBytes;
++}
++
++Cycle OperandStream::pop(Cycle At) {
++  if (Ready.empty()) {
++    ++Stats.Underflows;
++    return At;
++  }
++  // Units in by At are held; the rest are still on their way.
++  uint64_t Held = 0;
++  for (Cycle C : Ready) {
++    if (C > At)
++      break;
++    ++Held;
++  }
++  Stats.MaxHeld = std::max(Stats.MaxHeld, Held);
++  const Cycle Start = std::max(At, Ready.front());
++  Stats.StallCycles += Start - At;
++  Ready.pop_front();
++  ++Stats.Popped;
++  return Start;
++}
+diff --git a/reef-perf/model/memory/OperandStream.h b/reef-perf/model/memory/OperandStream.h
+new file mode 100644
+index 0000000..b1bffaa
+--- /dev/null
++++ b/reef-perf/model/memory/OperandStream.h
+@@ -0,0 +1,80 @@
++//===- OperandStream.h - Weight stream into the matrix engine ---*- C++ -*-===//
++///
++/// \file
++/// A FIFO in the matrix engine that the DMA fills straight from external
++/// memory, so weights never pass through the DTCM or the vector registers
++/// (the weight stream of the link study, studies/link-study-100-50,
++/// sim10.patch). Not in M3: a design-space assumption (docs/deviations.md,
++/// A9).
++///
++/// A DMA transfer whose destination is in a stream window pushes its bytes
++/// into the FIFO, one unit per MAC's B operand (64 int8 values), each when
++/// its bytes have come in over the link:
++///
++/// | Window | Address | Unit in |
++/// | --- | --- | --- |
++/// | 0 | 0x50000000 | 64 int8 bytes |
++/// | 2 | 0x52000000 | 32 int4 bytes, expanded to 64 int8 at no cost |
++///
++/// (Window 1, the link study's KV stream, is not modeled.) A MAC with
++/// B = v25 pops one unit (Matrix, `mtx_stream_b`). The FIFO has no size
++/// limit; the firmware keeps a few chunks in flight, and the end-of-run
++/// statistics report the most units it held.
++///
++//===----------------------------------------------------------------------===//
++
++#ifndef REEF_PERF_MEMORY_OPERANDSTREAM_H
++#define REEF_PERF_MEMORY_OPERANDSTREAM_H
++
++#include "common/Interfaces.h"
++#include "common/Types.h"
++
++#include <cstddef>
++#include <cstdint>
++#include <deque>
++
++namespace reef_perf {
++
++/// The stream windows: DMA destinations that go into the FIFO.
++constexpr Address StreamBase = 0x50000000;
++constexpr Address StreamWindowBytes = 0x01000000;
++constexpr unsigned StreamInt8Window = 0;
++constexpr unsigned StreamInt4Window = 2;
++
++/// Totals for the end-of-run summary.
++struct OperandStreamStats {
++  uint64_t Pushed = 0;      ///< Units the DMA delivered.
++  uint64_t Popped = 0;      ///< Units MACs took.
++  uint64_t Bytes = 0;       ///< External bytes streamed.
++  uint64_t Underflows = 0;  ///< Pops with no unit pushed (firmware bug).
++  uint64_t StallCycles = 0; ///< Cycles MACs waited for their unit.
++  uint64_t MaxHeld = 0;     ///< Most units in the FIFO at a pop.
++};
++
++/// The weight FIFO.
++class OperandStream : public OperandStreamInterface {
++public:
++  /// \returns the window \p Addr is in, or -1 if it is not a stream address.
++  static int getWindow(Address Addr);
++
++  /// \returns the external bytes per unit for \p Window: 32 for int4, else
++  /// 64.
++  static uint32_t getUnitInBytes(unsigned Window);
++
++  /// Adds a unit whose bytes are in at \p Ready, from \p InBytes external
++  /// bytes.
++  void push(Cycle Ready, uint32_t InBytes);
++
++  Cycle pop(Cycle At) override;
++
++  /// \returns the totals so far.
++  const OperandStreamStats &getStats() const { return Stats; }
++
++private:
++  std::deque<Cycle> Ready; // Not popped yet, in order.
++  OperandStreamStats Stats;
++};
++
++} // namespace reef_perf
++
++#endif // REEF_PERF_MEMORY_OPERANDSTREAM_H
+diff --git a/reef-perf/tests/cpp/CMakeLists.txt b/reef-perf/tests/cpp/CMakeLists.txt
+index dc7e3fb..fee54a6 100644
+--- a/reef-perf/tests/cpp/CMakeLists.txt
++++ b/reef-perf/tests/cpp/CMakeLists.txt
+@@ -25,6 +25,7 @@ set(REEF_PERF_TESTS
+     memory/DmaTest
+     memory/HostTest
+     memory/MemTimingTest
++    memory/OperandStreamTest
+     memory/TcmTest
+     vector/VectorTest
+ )
+diff --git a/reef-perf/tests/cpp/memory/OperandStreamTest.cpp b/reef-perf/tests/cpp/memory/OperandStreamTest.cpp
+new file mode 100644
+index 0000000..b646198
+--- /dev/null
++++ b/reef-perf/tests/cpp/memory/OperandStreamTest.cpp
+@@ -0,0 +1,73 @@
++//===- OperandStreamTest.cpp - Weight stream tests ------------------------===//
++
++#include "memory/Dma.h"
++#include "memory/MemTiming.h"
++#include "memory/OperandStream.h"
++#include "memory/Tcm.h"
++
++#include <gtest/gtest.h>
++
++#include <cstdint>
++
++using namespace reef_perf;
++
++namespace {
++
++/// A flash at 1 B/cycle with a 26-cycle latency, a DTCM, and a DMA that
++/// streams into the weight FIFO.
++struct OperandStreamFixture : public ::testing::Test {
++  ExtMemModel Flash{"ext_mem_link", 26, 26, 1.0, 0};
++  Tcm DTCM{"dtcm", 1, 16, 1};
++  OperandStream Stream;
++  Dma DMA{20, 16, [this](Address) { return &Flash; },
++          [this](Address Addr) -> Tcm * {
++            return Addr >= 0x10000 && Addr < 0x18000 ? &DTCM : nullptr;
++          }};
++
++  OperandStreamFixture() { DMA.setStream(&Stream); }
++
++  void program(Address Dst, uint32_t Len) {
++    DMA.writeRegister(DmaSrc, 0x20000000, 0);
++    DMA.writeRegister(DmaDst, Dst, 0);
++    DMA.writeRegister(DmaLen, Len, 0);
++    DMA.writeRegister(DmaGo, 1, 0);
++  }
++};
++
++TEST(OperandStreamWindows, OnlyTheWeightWindowsStream) {
++  EXPECT_EQ(OperandStream::getWindow(0x50000000), 0);
++  EXPECT_EQ(OperandStream::getWindow(0x52000040), 2);
++  EXPECT_EQ(OperandStream::getWindow(0x51000000), -1); // The KV window.
++  EXPECT_EQ(OperandStream::getWindow(0x10000), -1);
++}
++
++TEST_F(OperandStreamFixture, Int8UnitsArriveWithTheirLastByte) {
++  // Begin 20, first byte at 46, then 1 B per cycle: unit 0's last byte is in
++  // with the beat that holds byte 63.
++  program(0x50000000, 128);
++  EXPECT_EQ(Stream.getStats().Pushed, 2U);
++  const Cycle First = Stream.pop(0);
++  const Cycle Second = Stream.pop(0);
++  EXPECT_GT(First, 46U);
++  EXPECT_EQ(Second - First, 64U);
++  EXPECT_EQ(Stream.getStats().Underflows, 0U);
++}
++
++TEST_F(OperandStreamFixture, Int4UnitsTakeHalfTheBytes) {
++  program(0x52000000, 128);
++  EXPECT_EQ(Stream.getStats().Pushed, 4U);
++  const Cycle First = Stream.pop(0);
++  EXPECT_EQ(Stream.pop(0) - First, 32U);
++}
++
++TEST_F(OperandStreamFixture, AStreamedTransferBooksNoTcm) {
++  program(0x50000000, 64);
++  EXPECT_EQ(DTCM.getStats(RequesterKind::AxiSlave).Bytes, 0U);
++}
++
++TEST_F(OperandStreamFixture, APopWithNoUnitIsCounted) {
++  EXPECT_EQ(Stream.pop(7), 7U);
++  EXPECT_EQ(Stream.getStats().Underflows, 1U);
++}
++
++} // namespace
