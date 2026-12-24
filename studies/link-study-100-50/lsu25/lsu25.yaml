@@ -1,0 +1,16 @@
+# "LSU 2.5" as modelled in this study: the double-buffered LSU only.
+# Two load/store slots alternate, so a 16-byte vector register costs about
+# 2 cycles (1 DTCM access + 1) instead of the M3 LSU's 4, a store 2 instead
+# of 3, with no reload between vector memory instructions, and one scalar
+# memory operation every 2 cycles instead of every 4.
+# The wider barrel shifter that is also part of LSU 2.5 is NOT modelled.
+# These are assumed costs, not measured from RTL.
+# Use after the machine configs:  reef_perf ... -c lsu25.yaml
+top:
+  core:
+    lsu:
+      params:
+        lsu_vector_load_reg_overhead: 1    # M3: 3
+        lsu_vector_store_reg_overhead: 1   # M3: 2
+        lsu_vector_switch_cycles: 0        # M3: 1
+        lsu_scalar_occupancy_overhead: 1   # M3: 3

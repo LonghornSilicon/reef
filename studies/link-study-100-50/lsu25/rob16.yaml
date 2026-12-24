@@ -1,0 +1,6 @@
+# Scalar reorder buffer of 16 entries (M3: 8). Nothing else changes.
+top:
+  core:
+    rob:
+      params:
+        rob_entries: 16

@@ -1,0 +1,309 @@
+{
+  "settings": {
+    "flash_latency": 18,
+    "psram_latency": 28,
+    "psram_burst": 372,
+    "lsu_load_cost": 1,
+    "lsu_store_cost": 1,
+    "lsu_switch": 0,
+    "top.core.lsu.params.lsu_scalar_occupancy_overhead": 1
+  },
+  "results": [
+    {
+      "variant": "baseline",
+      "workload": "decode",
+      "reef_perf_overrides": {
+        "top.memory.params.ext_mem_latency": 18,
+        "top.memory.params.ext_ram_latency": 28,
+        "top.memory.params.ext_ram_max_burst_bytes": 372,
+        "top.core.lsu.params.lsu_vector_load_reg_overhead": 1,
+        "top.core.lsu.params.lsu_vector_store_reg_overhead": 1,
+        "top.core.lsu.params.lsu_vector_switch_cycles": 0,
+        "top.core.lsu.params.lsu_scalar_occupancy_overhead": 1
+      },
+      "cycles": 2292077,
+      "kernels": {
+        "embed": {
+          "cycles": 2129,
+          "flash": 512,
+          "psram": 0,
+          "macs": 0,
+          "floors": {
+            "flash": 256.0,
+            "psram": 0.0,
+            "compute": 0.0
+          }
+        },
+        "ln1": {
+          "cycles": 2777,
+          "flash": 512,
+          "psram": 0,
+          "macs": 0,
+          "floors": {
+            "flash": 256.0,
+            "psram": 0.0,
+            "compute": 0.0
+          }
+        },
+        "qkv": {
+          "cycles": 228205,
+          "flash": 399360,
+          "psram": 0,
+          "macs": 786432,
+          "floors": {
+            "flash": 199680.0,
+            "psram": 0.0,
+            "compute": 3072.0
+          }
+        },
+        "attention": {
+          "cycles": 167141,
+          "flash": 0,
+          "psram": 114688,
+          "macs": 205824,
+          "floors": {
+            "flash": 0.0,
+            "psram": 114688.0,
+            "compute": 804.0
+          }
+        },
+        "attn_out": {
+          "cycles": 76621,
+          "flash": 133120,
+          "psram": 0,
+          "macs": 262144,
+          "floors": {
+            "flash": 66560.0,
+            "psram": 0.0,
+            "compute": 1024.0
+          }
+        },
+        "ln2": {
+          "cycles": 2714,
+          "flash": 512,
+          "psram": 0,
+          "macs": 0,
+          "floors": {
+            "flash": 256.0,
+            "psram": 0.0,
+            "compute": 0.0
+          }
+        },
+        "fc1": {
+          "cycles": 303117,
+          "flash": 532480,
+          "psram": 0,
+          "macs": 1048576,
+          "floors": {
+            "flash": 266240.0,
+            "psram": 0.0,
+            "compute": 4096.0
+          }
+        },
+        "fc2": {
+          "cycles": 295501,
+          "flash": 526336,
+          "psram": 0,
+          "macs": 1048576,
+          "floors": {
+            "flash": 263168.0,
+            "psram": 0.0,
+            "compute": 4096.0
+          }
+        },
+        "ln_f": {
+          "cycles": 2720,
+          "flash": 512,
+          "psram": 0,
+          "macs": 0,
+          "floors": {
+            "flash": 256.0,
+            "psram": 0.0,
+            "compute": 0.0
+          }
+        },
+        "lm_head": {
+          "cycles": 1211152,
+          "flash": 2129920,
+          "psram": 0,
+          "macs": 4194304,
+          "floors": {
+            "flash": 1064960.0,
+            "psram": 0.0,
+            "compute": 16384.0
+          }
+        }
+      },
+      "total": {
+        "cycles": 2292077,
+        "flash": 3723264,
+        "psram": 114688,
+        "macs": 7545856,
+        "floors": {
+          "flash": 1861632.0,
+          "psram": 114688.0,
+          "compute": 29476.0
+        }
+      },
+      "busy": {
+        "flash": 0.8316717031525854,
+        "psram": 0.05360738034082308,
+        "lsu": 0.527248187577474,
+        "dtcm": 0.3358388393587666,
+        "vec_alu": 0.11573836006146541,
+        "vec_mul": 0.006341697828978813,
+        "vec_permute": 0.0009688705016495408,
+        "matrix": 0.04951774513956442
+      },
+      "run_dir": "/home/user/dse/inference-engine/build/dse_runs/baseline-decode-9a9f5ab99e8b"
+    },
+    {
+      "variant": "baseline",
+      "workload": "prefill",
+      "reef_perf_overrides": {
+        "top.memory.params.ext_mem_latency": 18,
+        "top.memory.params.ext_ram_latency": 28,
+        "top.memory.params.ext_ram_max_burst_bytes": 372,
+        "top.core.lsu.params.lsu_vector_load_reg_overhead": 1,
+        "top.core.lsu.params.lsu_vector_store_reg_overhead": 1,
+        "top.core.lsu.params.lsu_vector_switch_cycles": 0,
+        "top.core.lsu.params.lsu_scalar_occupancy_overhead": 1
+      },
+      "cycles": 3830563,
+      "kernels": {
+        "embed": {
+          "cycles": 32924,
+          "flash": 8192,
+          "psram": 0,
+          "macs": 0,
+          "floors": {
+            "flash": 4096.0,
+            "psram": 0.0,
+            "compute": 0.0
+          }
+        },
+        "ln1": {
+          "cycles": 69900,
+          "flash": 1024,
+          "psram": 0,
+          "macs": 0,
+          "floors": {
+            "flash": 512.0,
+            "psram": 0.0,
+            "compute": 0.0
+          }
+        },
+        "qkv": {
+          "cycles": 560228,
+          "flash": 798720,
+          "psram": 0,
+          "macs": 12582912,
+          "floors": {
+            "flash": 399360.0,
+            "psram": 0.0,
+            "compute": 49152.0
+          }
+        },
+        "attention": {
+          "cycles": 213290,
+          "flash": 0,
+          "psram": 32768,
+          "macs": 139264,
+          "floors": {
+            "flash": 0.0,
+            "psram": 32768.0,
+            "compute": 544.0
+          }
+        },
+        "attn_out": {
+          "cycles": 204822,
+          "flash": 266240,
+          "psram": 0,
+          "macs": 4194304,
+          "floors": {
+            "flash": 133120.0,
+            "psram": 0.0,
+            "compute": 16384.0
+          }
+        },
+        "ln2": {
+          "cycles": 69900,
+          "flash": 1024,
+          "psram": 0,
+          "macs": 0,
+          "floors": {
+            "flash": 512.0,
+            "psram": 0.0,
+            "compute": 0.0
+          }
+        },
+        "fc1": {
+          "cycles": 790808,
+          "flash": 1064960,
+          "psram": 0,
+          "macs": 16777216,
+          "floors": {
+            "flash": 532480.0,
+            "psram": 0.0,
+            "compute": 65536.0
+          }
+        },
+        "fc2": {
+          "cycles": 642582,
+          "flash": 1052672,
+          "psram": 0,
+          "macs": 16777216,
+          "floors": {
+            "flash": 526336.0,
+            "psram": 0.0,
+            "compute": 65536.0
+          }
+        },
+        "ln_f": {
+          "cycles": 34957,
+          "flash": 512,
+          "psram": 0,
+          "macs": 0,
+          "floors": {
+            "flash": 256.0,
+            "psram": 0.0,
+            "compute": 0.0
+          }
+        },
+        "lm_head": {
+          "cycles": 1211152,
+          "flash": 2129920,
+          "psram": 0,
+          "macs": 4194304,
+          "floors": {
+            "flash": 1064960.0,
+            "psram": 0.0,
+            "compute": 16384.0
+          }
+        }
+      },
+      "total": {
+        "cycles": 3830563,
+        "flash": 5323264,
+        "psram": 32768,
+        "macs": 54665216,
+        "floors": {
+          "flash": 2661632.0,
+          "psram": 32768.0,
+          "compute": 213536.0
+        }
+      },
+      "busy": {
+        "flash": 0.7146358194581086,
+        "psram": 0.009232161463197964,
+        "lsu": 0.47150104609023774,
+        "dtcm": 0.2997069286873643,
+        "vec_alu": 0.14891621211555145,
+        "vec_mul": 0.005066999589035978,
+        "vec_permute": 1.0377879342623612e-06,
+        "matrix": 0.119553170027024
+      },
+      "run_dir": "/home/user/dse/inference-engine/build/dse_runs/baseline-prefill-5a17b0193aa0"
+    }
+  ]
+}

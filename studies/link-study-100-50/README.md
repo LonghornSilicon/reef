@@ -20,6 +20,7 @@ are in SETUP.md.
 | `patches/firmware/` | One patch per firmware tree |
 | `matrix-vs-vector/` | Microbenchmark: matrix array vs iso-area vector units, weights from flash, normal LSUs |
 | `dual-link/` | 7M decode with a third of the weights streamed over the PSRAM link (two real links, two DMA channels) |
+| `lsu25/` | What "LSU 2.5" means in this study: four reef-perf settings, with 7M results on four cores |
 
 ## Rebuilding
 
