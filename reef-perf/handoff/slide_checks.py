@@ -17,23 +17,6 @@ CORE4 = ["7m-decode200", "7m-prefill16", "5.8m-matrix", "5.8m-nomatrix"]
 LSU25 = ["v2.5-load-only", "v2.5-linkstudy", "lsuv3-2slot", "lsuv3-1slot"]
 
 
-def run_id(
-    workload: str,
-    lsu: str = "v2",
-    profile: str = "default",
-    over: dict | None = None,
-    matrix: str | None = None,
-) -> str:
-    """The id sweeps.py gives this run."""
-    saved = dict(sweeps.runs)
-    sweeps.runs.clear()
-    sweeps.add("lookup", workload, lsu, profile, over, matrix=matrix)
-    found = next(iter(sweeps.runs))
-    sweeps.runs.clear()
-    sweeps.runs.update(saved)
-    return found
-
-
 class Checks:
     """Collects deck-against-sweep comparisons."""
 
@@ -49,8 +32,8 @@ class Checks:
         profile: str = "default",
         over: dict | None = None,
     ) -> int | None:
-        """ROI cycles of the run run_id() names, if it is in the sweep."""
-        found = self.data.get(run_id(workload, lsu, profile, over))
+        """ROI cycles of the run sweeps.run_id() names, if it was swept."""
+        found = self.data.get(sweeps.run_id(workload, lsu, profile, over))
         return found["roi_cycles"] if found else None
 
     def add(

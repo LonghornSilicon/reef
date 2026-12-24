@@ -9,9 +9,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import shlex
 
-import run_sweep
+import analysis
 import slide_checks
 import sweeps
 from openpyxl import Workbook
@@ -53,6 +52,8 @@ RESULT_COLUMNS = [
     "simulator",
     "memory_profile",
     "lsu",
+    "vector_organization",
+    "matrix_preset",
     "roi_cycles",
     "latency_ms",
     "tokens_per_s",
@@ -77,8 +78,31 @@ def effective_settings(run: dict) -> dict:
         out.update({name: None for name in MEMORY_KNOBS})
     if run["build"] != "lsuv3":
         out.update({name: None for name in LSUV3_KNOBS})
+    absent = sweeps.UNIFIED_KNOBS
+    if sweeps.UNIFIED in run["configs"]:
+        # The shared lanes replace the per-type pools and FIFOs.
+        absent = [
+            k
+            for k in sweeps.LISTS
+            if k.startswith("vec_") and k not in sweeps.UNIFIED_KNOBS
+        ]
+    out.update({name: None for name in absent})
+    # An array preset file sets the matrix values; see its file for them.
+    if matrix_preset(run):
+        out.update({k: None for k in sweeps.KNOBS if k.startswith("mtx_")})
     out.update(run["settings"])
     return out
+
+
+def matrix_preset(run: dict) -> str | None:
+    """The array preset file a run adds to M3's matrix engine, if any."""
+    extra = run["configs"][len(sweeps.M3_CONFIGS) :]
+    found = [c for c in extra if c.startswith("matrix/")]
+    return (
+        found[0].removeprefix("matrix/").removesuffix(".yaml")
+        if found
+        else None
+    )
 
 
 def share(data: dict, pool: str) -> float | None:
@@ -104,7 +128,7 @@ def make_rows(runs: list[dict], results: dict) -> list[dict]:
         workload = sweeps.WORKLOADS[run["workload"]]
         lsu = "v2-in-lsuv3-build" if run["build"] == "lsuv3" else "v2"
         over = {"dma_channels": 2} if workload.get("dual") else None
-        ref = slide_checks.run_id(run["workload"], lsu, run["profile"], over)
+        ref = sweeps.run_id(run["workload"], lsu, run["profile"], over)
         if ref in results and results[ref]["status"] == "ok":
             references[reference_key(run)] = results[ref]["data"]["roi_cycles"]
 
@@ -123,12 +147,16 @@ def make_rows(runs: list[dict], results: dict) -> list[dict]:
             "simulator": run["build"],
             "memory_profile": run["profile"],
             "lsu": run["lsu"],
+            "vector_organization": "one shared set of lanes"
+            if sweeps.UNIFIED in run["configs"]
+            else "separate units (M3)",
+            "matrix_preset": matrix_preset(run),
             "status": result["status"],
             **effective_settings(run),
             "dtcm_map": "highmem (1 MB)"
             if workload.get("highmem")
             else "M3 (32 KB)",
-            "command": shlex.join(run_sweep.command(run)),
+            "command": f"python3 run_sweep.py --only {run['id']}",
         }
         if result["status"] == "ok":
             data = result["data"]
@@ -221,11 +249,31 @@ START_NOTES = [
     "'datasheet' = what its memory section used.",
     "lsuv3 is a newer simulator commit with other fixes: compare its rows "
     "only with its own v2-in-lsuv3-build rows.",
+    "'Design space' has every combination of block levels (see 'Block "
+    "levels') on the four core workloads. Filter or sort on its % columns.",
+    "'One setting' changes one setting at a time, down to the smallest the "
+    "simulator accepts. 'All ELFs' repeats the end levels on every model ELF.",
+    "Percentages are latency changes from M3 as built; positive is slower.",
+    "The simulator has not been checked against RTL for these reduced "
+    "designs. Removing a whole unit (vector, FPU) needs ELFs built for it.",
     "'Slide check' lists deck numbers that did and did not reproduce.",
 ]
+WIDE = {b: 34 for b in sweeps.LEVELS} | {f"{w} %": 16 for w in sweeps.WORKLOADS}
 
 
-def workbook(rows: list[dict], checks: list[dict]) -> Workbook:
+def sheet(
+    wb: Workbook, title: str, data: tuple[list[str], list[list]], freeze: str
+) -> None:
+    """Adds a filterable tab."""
+    ws = wb.create_sheet(title)
+    table(ws, *data, WIDE)
+    ws.freeze_panes = freeze
+    ws.auto_filter.ref = ws.dimensions
+
+
+def workbook(
+    rows: list[dict], checks: list[dict], lat: analysis.Latencies
+) -> Workbook:
     """Builds every tab."""
     wb = Workbook()
     ws = wb.active
@@ -246,7 +294,7 @@ def workbook(rows: list[dict], checks: list[dict]) -> Workbook:
         for label, (lsu, over) in sweeps.NAMED.items():
             line = [label]
             for wl in main:
-                r = by_id[slide_checks.run_id(wl, lsu, profile, over)]
+                r = by_id[sweeps.run_id(wl, lsu, profile, over)]
                 line += [r.get("latency_ms"), r.get("pct_vs_m3")]
             body.append(line)
         table(
@@ -259,7 +307,19 @@ def workbook(rows: list[dict], checks: list[dict]) -> Workbook:
             at=at + 1,
         )
         at += len(body) + 4
+    for profile in ["default", "datasheet"]:
+        title = f"One block at a time, {profile} memory: % vs M3 as built"
+        ws.cell(at, 1, title).font = Font(bold=True)
+        header, body = analysis.one_block(lat, profile)
+        table(ws, header, body, at=at + 1)
+        at += len(body) + 4
     ws.column_dimensions["A"].width = 36
+    ws.column_dimensions["B"].width = 48
+
+    sheet(wb, "Design space", analysis.design_space(lat), "H2")
+    sheet(wb, "One setting", analysis.one_setting(lat), "E2")
+    sheet(wb, "Block levels", analysis.block_levels(), "C2")
+    sheet(wb, "All ELFs", analysis.all_workloads(lat), "H2")
 
     ws = wb.create_sheet("All results")
     cols = columns(rows)
@@ -450,7 +510,22 @@ def main() -> None:
         )
         writer.writeheader()
         writer.writerows(rows)
-    workbook(rows, checks).save(HERE / "reef_handoff_results.xlsx")
+    lat = analysis.Latencies(
+        {
+            i: r["data"]["roi_cycles"]
+            for i, r in results.items()
+            if r["status"] == "ok"
+        }
+    )
+    for name, (header, body) in {
+        "design_space.csv": analysis.design_space(lat),
+        "one_setting.csv": analysis.one_setting(lat),
+    }.items():
+        with (HERE / name).open("w", newline="") as f:
+            writer = csv.writer(f, lineterminator="\n")
+            writer.writerow(header)
+            writer.writerows(body)
+    workbook(rows, checks, lat).save(HERE / "reef_handoff_results.xlsx")
     status = [c["status"] for c in checks]
     failed = sum(r["status"] != "ok" for r in rows)
     print(f"{len(rows)} rows, {failed} failed runs")

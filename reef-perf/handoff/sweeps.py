@@ -67,6 +67,20 @@ KNOBS = {
     "dma_channels": (MEM + "dma_channels", 1),
     "dtcm_port_bytes": (MEM + "dtcm_line_bytes", 16),
     "host_boot": (MEM + "host_boot", True),
+    "fetch_block_bytes": (FRONT + "fetch_block_bytes", 16),
+    "redirect_penalty": (FRONT + "redirect_penalty", 2),
+    "mul_latency": (SCAL + "mul_latency", 2),
+    "mul_occupancy": (SCAL + "mul_occupancy", 1),
+    "div_early_exit": (SCAL + "div_data_dependent", True),
+    "fpu_latency": (SCAL + "fpu_latency", 3),
+    "fpu_occupancy": (SCAL + "fpu_occupancy", 1),
+    "vec_de1": (VEC + "vec_de1_width", 2),
+    "vec_de2": (VEC + "vec_de2_width", 2),
+    "mtx_queue": (MTX + "mtx_queue_entries", 8),
+    "mtx_uops": (MTX + "mtx_uops_per_cycle", 3),
+    "mtx_uop_buffer": (MTX + "mtx_uop_buffer_entries", 8),
+    "mtx_macs_int8": (MTX + "mtx_macs_per_pe_int8", 4),
+    "mtx_overlap_ops": (MTX + "mtx_pipeline_across_ops", True),
 }
 # Elements of list parameters: short name: (path, index, default list)
 LISTS = {
@@ -77,7 +91,12 @@ LISTS = {
     "vec_div_fifo": (VEC + "vec_station_entries", 2, [8, 8, 4, 8, 4]),
     "vec_fma_fifo": (VEC + "vec_station_entries", 3, [8, 8, 4, 8, 4]),
     "vec_perm_fifo": (VEC + "vec_station_entries", 4, [8, 8, 4, 8, 4]),
+    # Only with UNIFIED: one shared set of lanes behind one station.
+    "vec_lanes": (VEC + "vec_pool_counts", 0, [2]),
+    "vec_shared_fifo": (VEC + "vec_station_entries", 0, [8]),
 }
+UNIFIED = "machines/m3_unified_vector.yaml"
+UNIFIED_KNOBS = ["vec_lanes", "vec_shared_fifo"]
 
 # ---- Memory profiles and LSU definitions -----------------------------------
 
@@ -295,9 +314,8 @@ def make_id(
 
     A setting written out at its M3 value is the same run as one left out.
     """
-    preset = len(configs) > len(
-        M3_CONFIGS
-    )  # an array preset changes the matrix defaults
+    # An array preset changes the matrix defaults.
+    preset = any(c.startswith("matrix/") for c in configs[len(M3_CONFIGS) :])
     defaults = {n: v for n, (_, v) in KNOBS.items()} | {
         n: d[i] for n, (_, i, d) in LISTS.items()
     }
@@ -310,21 +328,19 @@ def make_id(
     return hashlib.sha1(key.encode()).hexdigest()[:12]
 
 
-def add(
-    group: str,
+def spec(
     wl: str,
     lsu: str = "v2",
     profile: str = "default",
     over: dict | None = None,
-    name: str = "",
     matrix: str | None = None,
-) -> None:
-    """Registers one run. A repeat of an earlier run only adds its group."""
+) -> dict | None:
+    """The run for a configuration, or None if no build can do it."""
     w = WORKLOADS[wl]
     build = w.get("build", "base")
     if "lsuv3" in lsu:
         if build != "base":
-            return
+            return None
         build = "lsuv3"
     if w.get("kernel"):
         profile, configs, settings = "tcm-only", ["machines/m3.yaml"], {}
@@ -343,22 +359,14 @@ def add(
     settings.update(LSU_DEFS[lsu])
     settings.update(w.get("params", {}))
     settings.update(over or {})
+    if any(k in settings for k in UNIFIED_KNOBS):
+        configs = [*configs, UNIFIED]
     flags = [] if w.get("kernel") else ["--ext-mem-mb", "160"]
     if w.get("highmem"):
         flags.append("--highmem")
-    run_id = make_id(build, sha(w["elf"]), configs, settings, flags)
-    if run_id in runs:
-        if group not in runs[run_id]["groups"]:
-            runs[run_id]["groups"].append(group)
-        if name and name not in runs[run_id]["name"].split("; "):
-            runs[run_id]["name"] = "; ".join(
-                filter(None, [runs[run_id]["name"], name])
-            )
-        return
-    runs[run_id] = dict(
-        id=run_id,
-        groups=[group],
-        name=name,
+    found = make_id(build, sha(w["elf"]), configs, settings, flags)
+    return dict(
+        id=found,
         workload=wl,
         build=build,
         lsu=lsu,
@@ -367,6 +375,41 @@ def add(
         settings=settings,
         flags=flags,
     )
+
+
+def run_id(
+    wl: str,
+    lsu: str = "v2",
+    profile: str = "default",
+    over: dict | None = None,
+    matrix: str | None = None,
+) -> str | None:
+    """The id of the run spec() describes."""
+    run = spec(wl, lsu, profile, over, matrix)
+    return run and run["id"]
+
+
+def add(
+    group: str,
+    wl: str,
+    lsu: str = "v2",
+    profile: str = "default",
+    over: dict | None = None,
+    name: str = "",
+    matrix: str | None = None,
+) -> None:
+    """Registers one run. A repeat of an earlier run only adds its group."""
+    run = spec(wl, lsu, profile, over, matrix)
+    if run is None:
+        return
+    if run["id"] not in runs:
+        runs[run["id"]] = run | {"groups": [group], "name": name}
+        return
+    old = runs[run["id"]]
+    if group not in old["groups"]:
+        old["groups"].append(group)
+    if name and name not in old["name"].split("; "):
+        old["name"] = "; ".join(filter(None, [old["name"], name]))
 
 
 def lists_to_paths(settings: dict) -> dict:
@@ -440,7 +483,7 @@ ROBS = [8, 16, 32]
 MAIN_LSUS = ["v2", "v2.5-load-only", "v2.5-linkstudy"]
 CORES = {"m3": ("v2", {}), "lsu2.5+rob16": ("v2.5-linkstudy", {"rob": 16})}
 
-# Named configurations: the deck's recommendations one at a time and stacked.
+# Named configurations: changes the deck discusses, alone and stacked.
 NAMED = {
     "M3 as built": ("v2", {}),
     "ROB 16": ("v2", {"rob": 16}),
@@ -453,7 +496,7 @@ NAMED = {
     "vector half": ("v2", _HALF),
     "vector half + 1 MAC": ("v2", VECTOR_SIZES["vec-half-1mac"]),
     "LSU 2.5 + ROB 16 + vector half": ("v2.5-linkstudy", {"rob": 16, **_HALF}),
-    "all recommended cuts": (
+    "all deck changes stacked": (
         "v2.5-linkstudy",
         {
             "rob": 16,
@@ -470,6 +513,214 @@ NAMED = {
 
 def _add_memory(wl: str, lsu: str, core: dict, extra: dict) -> None:
     add("memory", wl, lsu, "datasheet", {**core, **extra})
+
+
+# ---- Simplicity levels -------------------------------------------------------
+# Each block has a ladder of settings, from M3 (or larger) down to the least
+# hardware the model accepts. The design sweep runs every combination.
+
+_VEC_MIN = {
+    **_SMALL,
+    "vec_de1": 1,
+    "vec_de2": 1,
+    "vec_decode": 1,
+    "vec_dispatch": 1,
+    "vec_retire": 1,
+    "vec_cq": 2,
+    "vec_lcq": 2,
+    "vec_rob": 2,
+    "vec_alu_fifo": 1,
+    "vec_mac_fifo": 1,
+    "vec_div_fifo": 1,
+    "vec_fma_fifo": 1,
+    "vec_perm_fifo": 1,
+    "vec_lsu_fifo": 1,
+    "vec_alus": 1,
+    "vec_macs": 1,
+}
+# The one-lane unit has one FIFO and one pool in place of the per-type ones.
+_VEC_ONE_LANE = {
+    **{
+        k: v
+        for k, v in _VEC_MIN.items()
+        if k not in LISTS or k == "vec_lsu_fifo"
+    },
+    "vec_lanes": 1,
+    "vec_shared_fifo": 1,
+}
+_SCALAR_MIN = {
+    "scalar_dispatch": 1,
+    "scalar_alu": 1,
+    "retire": 1,
+    "mul_latency": 32,
+    "mul_occupancy": 32,
+    "div_early_exit": False,
+}
+# block: {level name: (LSU definition or None, settings)}
+LEVELS = {
+    "frontend": {
+        "M3": (None, {}),
+        "no predictor": (None, {"predictor": "none"}),
+        "2-wide, 4-entry buffer, no predictor": (
+            None,
+            {"predictor": "none", "fetch_width": 2, "ibuf_entries": 4},
+        ),
+        "1-wide, 1-entry buffer, no predictor": (
+            None,
+            {"predictor": "none", "fetch_width": 1, "ibuf_entries": 1},
+        ),
+    },
+    "scalar": {
+        "M3": (None, {}),
+        "2-issue, 2 ALU, retire 2": (
+            None,
+            {"scalar_dispatch": 2, "scalar_alu": 2, "retire": 2},
+        ),
+        "1-issue, 1 ALU, retire 1, iterative mul, fixed div": (
+            None,
+            _SCALAR_MIN,
+        ),
+    },
+    "rob": {
+        "16": (None, {"rob": 16}),
+        "8 (M3)": (None, {}),
+        "6": (None, {"rob": 6}),
+        "4": (None, {"rob": 4}),
+        "2": (None, {"rob": 2}),
+    },
+    "lsu": {
+        "LSU 2.5 (link study)": ("v2.5-linkstudy", {}),
+        "M3": ("v2", {}),
+        "M3, 1-entry queue": ("v2", {"lsu_queue": 1}),
+    },
+    "vector": {
+        "M3": (None, {}),
+        "half": (None, _HALF),
+        "small (2-wide decode, 1 MAC)": (None, _SMALL),
+        "minimum, separate units": (None, _VEC_MIN),
+        "minimum, one shared lane": (None, _VEC_ONE_LANE),
+    },
+    "matrix": {
+        "64 PEs (M3 study)": (None, {}),
+        "32 PEs": (None, {"mtx_cols": 4}),
+        "32 PEs, 1 uop/cycle, no overlap": (
+            None,
+            {
+                "mtx_cols": 4,
+                "mtx_uops": 1,
+                "mtx_uop_buffer": 4,
+                "mtx_queue": 1,
+                "mtx_overlap_ops": False,
+            },
+        ),
+    },
+}
+# The levels used on workloads outside the core four: first and last steps.
+END_LEVELS = {
+    "frontend": ["M3", "1-wide, 1-entry buffer, no predictor"],
+    "scalar": ["M3", "1-issue, 1 ALU, retire 1, iterative mul, fixed div"],
+    "rob": ["8 (M3)", "4"],
+    "lsu": ["M3", "M3, 1-entry queue"],
+    "vector": ["M3", "minimum, one shared lane"],
+    "matrix": ["64 PEs (M3 study)", "32 PEs, 1 uop/cycle, no overlap"],
+}
+
+
+def uses_matrix(wl: str) -> bool:
+    """Whether matrix settings can change this workload's result."""
+    return "no_matrix" not in WORKLOADS[wl]["elf"] and wl not in KERNELS
+
+
+def design_point(wl: str, levels: dict) -> tuple[str, dict]:
+    """LSU definition and settings for one {block: level name} choice."""
+    lsu, over = "v2", {}
+    for block, level in levels.items():
+        if block == "matrix" and not uses_matrix(wl):
+            continue
+        block_lsu, settings = LEVELS[block][level]
+        lsu = block_lsu or lsu
+        over |= settings
+    return lsu, over
+
+
+def _add_design() -> None:
+    for wl in WORKLOADS:
+        if wl in CORE:
+            ladder = {b: list(v) for b, v in LEVELS.items()}
+            profiles = ["default", "datasheet"]
+        elif wl in KERNELS:
+            ladder = {b: list(v) for b, v in LEVELS.items()}
+            profiles = ["tcm-only"]
+        else:
+            ladder = END_LEVELS
+            profiles = ["datasheet"] if wl in DUAL else ["default", "datasheet"]
+        for choice in itertools.product(*ladder.values()):
+            levels = dict(zip(ladder, choice, strict=True))
+            lsu, over = design_point(wl, levels)
+            for profile in profiles:
+                add("design", wl, lsu, profile, over)
+
+
+# ---- One setting at a time ---------------------------------------------------
+# Each setting over its range, everything else as M3.
+
+RANGES = {
+    "predictor": ["btfn", "none"],
+    "fetch_width": [1, 2, 4],
+    "fetch_interval": [1, 2, 3, 4, 6, 8],
+    "ibuf_entries": [1, 2, 4, 8, 16],
+    "fetch_block_bytes": [4, 8, 16],
+    "redirect_penalty": [0, 1, 2, 3, 4],
+    "scalar_dispatch": [1, 2, 4],
+    "scalar_alu": [1, 2, 4],
+    "mul_latency": [1, 2, 4, 8, 32],
+    "mul_occupancy": [1, 4, 8, 32],
+    "div_early_exit": [True, False],
+    "fpu_latency": [1, 3, 6, 12],
+    "fpu_occupancy": [1, 3, 8],
+    "rob": [1, 2, 4, 6, 8, 16, 32],
+    "retire": [1, 2, 4, 8],
+    "lsu_queue": [1, 2, 4, 8],
+    "vec_de1": [1, 2],
+    "vec_de2": [1, 2],
+    "vec_decode": [1, 2, 4, 6],
+    "vec_dispatch": [1, 2, 3],
+    "vec_retire": [1, 2, 4],
+    "vec_rob": [1, 2, 4, 8, 16],
+    "vec_cq": [1, 2, 4, 8],
+    "vec_lcq": [1, 2, 4, 8],
+    "vec_uop_queue": [1, 2, 4, 8, 16],
+    "vec_alu_fifo": [1, 2, 4, 8],
+    "vec_mac_fifo": [1, 2, 4, 8],
+    "vec_div_fifo": [1, 2, 4],
+    "vec_fma_fifo": [1, 2, 4, 8],
+    "vec_perm_fifo": [1, 2, 4],
+    "vec_lsu_fifo": [1, 2, 4],
+    "vec_alus": [1, 2, 4],
+    "vec_macs": [1, 2, 4],
+    "vec_lanes": [1, 2, 4],
+    "vec_shared_fifo": [1, 2, 4, 8],
+    "mtx_queue": [1, 2, 4, 8],
+    "mtx_uops": [1, 2, 3],
+    "mtx_uop_buffer": [4, 8, 16],
+    "mtx_macs_int8": [1, 2, 4],
+    "mtx_cols": [4, 8, 16],
+    "mtx_overlap_ops": [True, False],
+    "dtcm_port_bytes": [8, 16, 32],
+    "dma_queue": [1, 2, 4, 0],
+}
+
+
+def range_runs() -> list[tuple]:
+    """(setting, value, workload, profile) for the one-at-a-time sweep."""
+    return [
+        (knob, value, wl, profile)
+        for knob, values in RANGES.items()
+        for value in values
+        for wl in CORE
+        for profile in ["default", "datasheet"]
+        if not knob.startswith("mtx_") or uses_matrix(wl)
+    ]
 
 
 def build_runs() -> list[dict]:
@@ -690,4 +941,8 @@ def build_runs() -> list[dict]:
     for wl in KERNELS:
         for size, over in VECTOR_SIZES.items():
             add("kernels", wl, over=over, name=size)
+
+    _add_design()
+    for knob, value, wl, profile in range_runs():
+        add("one-setting", wl, "v2", profile, {knob: value})
     return list(runs.values())
